@@ -1,0 +1,98 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Vervang overal https://JOUW-HOSTING door het adres waar de bestanden gehost worden (zie HANDLEIDING.md). -->
+<OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
+           xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+           xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
+           xmlns:mailappor="http://schemas.microsoft.com/office/mailappversionoverrides/1.0"
+           xsi:type="MailApp">
+  <Id>9ca38df4-6d43-4932-b10a-bf82f144f3ac</Id>
+  <Version>1.0.0.0</Version>
+  <ProviderName>Intern</ProviderName>
+  <DefaultLocale>nl-NL</DefaultLocale>
+  <DisplayName DefaultValue="Archiveren naar Teams" />
+  <Description DefaultValue="Sla een e-mail en zijn bijlagen op in Teams, met automatisch voorgestelde metadata." />
+  <IconUrl DefaultValue="https://JOUW-HOSTING/assets/icon-64.png" />
+  <HighResolutionIconUrl DefaultValue="https://JOUW-HOSTING/assets/icon-128.png" />
+  <SupportUrl DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+  <AppDomains>
+    <AppDomain>https://JOUW-HOSTING</AppDomain>
+    <AppDomain>https://login.microsoftonline.com</AppDomain>
+  </AppDomains>
+  <Hosts>
+    <Host Name="Mailbox" />
+  </Hosts>
+  <Requirements>
+    <Sets>
+      <Set Name="Mailbox" MinVersion="1.5" />
+    </Sets>
+  </Requirements>
+  <FormSettings>
+    <Form xsi:type="ItemRead">
+      <DesktopSettings>
+        <SourceLocation DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+        <RequestedHeight>250</RequestedHeight>
+      </DesktopSettings>
+    </Form>
+  </FormSettings>
+  <Permissions>ReadItem</Permissions>
+  <Rule xsi:type="RuleCollection" Mode="Or">
+    <Rule xsi:type="ItemIs" ItemType="Message" FormType="Read" />
+  </Rule>
+  <DisableEntityHighlighting>false</DisableEntityHighlighting>
+
+  <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides" xsi:type="VersionOverridesV1_0">
+    <VersionOverrides xmlns="http://schemas.microsoft.com/office/mailappversionoverrides/1.1" xsi:type="VersionOverridesV1_1">
+      <Requirements>
+        <bt:Sets DefaultMinVersion="1.5">
+          <bt:Set Name="Mailbox" />
+        </bt:Sets>
+      </Requirements>
+      <Hosts>
+        <Host xsi:type="MailHost">
+          <DesktopFormFactor>
+            <ExtensionPoint xsi:type="MessageReadCommandSurface">
+              <OfficeTab id="TabDefault">
+                <Group id="grpArchief">
+                  <Label resid="grpLabel" />
+                  <Control xsi:type="Button" id="btnArchief">
+                    <Label resid="btnLabel" />
+                    <Supertip>
+                      <Title resid="btnLabel" />
+                      <Description resid="btnDesc" />
+                    </Supertip>
+                    <Icon>
+                      <bt:Image size="16" resid="i16" />
+                      <bt:Image size="32" resid="i32" />
+                      <bt:Image size="80" resid="i80" />
+                    </Icon>
+                    <Action xsi:type="ShowTaskpane">
+                      <SourceLocation resid="paneUrl" />
+                      <SupportsPinning>true</SupportsPinning>
+                    </Action>
+                  </Control>
+                </Group>
+              </OfficeTab>
+            </ExtensionPoint>
+          </DesktopFormFactor>
+        </Host>
+      </Hosts>
+      <Resources>
+        <bt:Images>
+          <bt:Image id="i16" DefaultValue="https://JOUW-HOSTING/assets/icon-16.png" />
+          <bt:Image id="i32" DefaultValue="https://JOUW-HOSTING/assets/icon-32.png" />
+          <bt:Image id="i80" DefaultValue="https://JOUW-HOSTING/assets/icon-80.png" />
+        </bt:Images>
+        <bt:Urls>
+          <bt:Url id="paneUrl" DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+        </bt:Urls>
+        <bt:ShortStrings>
+          <bt:String id="grpLabel" DefaultValue="Teams-archief" />
+          <bt:String id="btnLabel" DefaultValue="Naar Teams" />
+        </bt:ShortStrings>
+        <bt:LongStrings>
+          <bt:String id="btnDesc" DefaultValue="Sla deze e-mail en de bijlagen op in een Teams-kanaal, met voorgestelde metadata (projectnummer, documenttype, onderaannemer)." />
+        </bt:LongStrings>
+      </Resources>
+    </VersionOverrides>
+  </VersionOverrides>
+</OfficeApp>

@@ -1,0 +1,38 @@
+{
+  "_uitleg": "Pas dit bestand aan om de herkenning te sturen. Na wijzigen opnieuw uploaden naar de hosting. Zie HANDLEIDING.md.",
+
+  "clientId": "VUL-HIER-DE-APPLICATION-CLIENT-ID-IN",
+  "tenantId": "VUL-HIER-DE-DIRECTORY-TENANT-ID-IN",
+
+  "projectnummerPatroon": "[A-Z]{2}\\d{2}-\\d{2,3}",
+
+  "aanbestedingsTeams": ["Aanbestedingen"],
+
+  "mailCategorie": "briefwisseling",
+
+  "drempel": 3,
+
+  "categorieen": {
+    "briefwisseling":     ["briefwisseling", "correspondentie"],
+    "offerte":            ["offerte*", "prijsofferte*", "prijsaanbod", "prijsopgave", "aanbieding", "devis", "offre"],
+    "plan":               ["plan", "plannen", "grondplan*", "doorsnede*", "snede", "sneden", "gevelplan*", "gevelzicht*", "uitvoeringsplan*", "detailplan*", "tekening*", "plans"],
+    "factuur":            ["factuur", "facturen", "faktuur", "creditnota*", "facture", "invoice"],
+    "vorderingsstaat":    ["vorderingsstaat*", "vorderingstaat*", "vordering", "vorderingen"],
+    "vorderingsstaat OA": ["vorderingsstaat oa", "vorderingsstaat onderaannemer*"],
+    "stabiliteit":        ["stabiliteit*", "wapening*", "wapeningsplan*", "berekeningsnota*", "stabiliteitsstudie*"],
+    "verrekening":        ["verrekening*", "meerwerk*", "minwerk*", "meerprijs"],
+    "leverbon":           ["leverbon*", "leveringsbon*", "afleverbon*", "pakbon*", "bon de livraison"]
+  },
+
+  "planExtensies": ["dwg", "dxf", "ifc", "rvt", "pln", "skp"],
+
+  "onderaannemerVariant": {
+    "vorderingsstaat": "vorderingsstaat OA"
+  },
+
+  "onderaannemers": [
+    { "naam": "Voorbeeld Bouw bv", "aliassen": ["Voorbeeld Bouw"], "domeinen": ["voorbeeldbouw.be"] }
+  ],
+
+  "submappen": {}
+}
