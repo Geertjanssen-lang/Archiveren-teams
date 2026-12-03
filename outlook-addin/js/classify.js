@@ -58,12 +58,27 @@ export function zoekProjectnummers(tekst, config) {
 }
 
 // Kiest het beste projectnummer: bestandsnaam/onderwerp gaan voor op de inhoud.
-export function besteProjectnummer(bronnen, config) {
-  for (const bron of bronnen) {
-    const codes = zoekProjectnummers(bron, config);
-    if (codes.length) return codes[0];
+// Een nummer dat bij een bestaand team/kanaal hoort (bekend) wint altijd van een toevallige treffer
+// (bv. een stukje btw- of rekeningnummer dat toevallig op het patroon lijkt).
+export function besteProjectnummer(bronnen, config, bekend = []) {
+  const gevonden = [];
+  for (const bron of bronnen) gevonden.push(...zoekProjectnummers(bron, config));
+  if (!gevonden.length) return "";
+  if (bekend.length) {
+    const b = gevonden.find((c) => bekend.includes(c));
+    if (b) return b;
+    // Geen bekend nummer: enkel voorstellen als het in het onderwerp/de bestandsnaam (eerste bron) staat.
+    // Een losse treffer diep in de tekst is te onbetrouwbaar.
+    return zoekProjectnummers(bronnen[0], config)[0] || "";
   }
-  return "";
+  return gevonden[0];
+}
+
+// Knipt geciteerde vorige mails weg ("Van: ...", "From: ...", "Op ... schreef ...", "-----Original Message")
+export function zonderGeschiedenis(tekst) {
+  const t = tekst || "";
+  const m = /^[ \t>]*(?:Van|From|De|Von)\s*:.*$|^[ \t>]*-{2,}\s*(?:Original Message|Oorspronkelijk bericht|Doorgestuurd bericht|Forwarded message)|^[ \t>]*Op .{5,120} schreef .*:\s*$/im.exec(t);
+  return m ? t.slice(0, m.index) : t;
 }
 
 // ---------- Onderaannemer ----------
@@ -159,18 +174,21 @@ function pasOnderaannemerToe(categorieen, onderaannemer, config) {
  * bijlagen: [{naam, extensie, inhoud, grootFormaat}]
  * Geeft per element een voorstel terug.
  */
-export function stelMetadataVoor(mail, bijlagen, config) {
+export function stelMetadataVoor(mail, bijlagen, config, bekendeCodes = []) {
   const alleTeksten = [mail.onderwerp, mail.inhoud, ...bijlagen.map((b) => b.naam + " " + (b.inhoud || ""))];
 
+  // Projectnummer: volledige tekst (ook geciteerde mails, belangrijk bij doorsturen),
+  // maar met voorkeur voor nummers die bij een bestaand team horen.
   const projectnummer = besteProjectnummer(
     [mail.onderwerp, ...bijlagen.map((b) => b.naam), mail.inhoud, ...bijlagen.map((b) => b.inhoud)],
-    config
+    config,
+    bekendeCodes
   );
   const oa = zoekOnderaannemer({ afzenderEmail: mail.afzenderEmail, teksten: alleTeksten }, config);
   const onderaannemer = oa?.naam || "";
 
   // Mail: altijd de mailcategorie + wat in onderwerp/tekst staat
-  let mailCats = pasOnderaannemerToe(herkenCategorieen({ onderwerp: mail.onderwerp, inhoud: mail.inhoud, isMail: true }, config), onderaannemer, config);
+  let mailCats = pasOnderaannemerToe(herkenCategorieen({ onderwerp: mail.onderwerp, inhoud: zonderGeschiedenis(mail.inhoud), isMail: true }, config), onderaannemer, config);
   const mailTypes = uniek([config.mailCategorie, ...mailCats.map((c) => c.naam)]);
 
   const bijlageVoorstellen = bijlagen.map((b) => {
@@ -186,7 +204,7 @@ export function stelMetadataVoor(mail, bijlagen, config) {
       documenttype: types,
       redenen: cats.map((c) => c.naam + ": " + c.redenen.join(", ")),
       bron,
-      projectnummer: besteProjectnummer([b.naam, b.inhoud], config) || projectnummer,
+      projectnummer: besteProjectnummer([b.naam, b.inhoud], config, bekendeCodes) || projectnummer,
       onderaannemer,
     };
   });
@@ -213,16 +231,64 @@ function uniek(a) {
  * teams: [{id, displayName, kanalen?: [{id, displayName}]}]
  * Geeft {teamId, kanaalId|null, reden} of null.
  */
-export function stelBestemmingVoor(projectnummer, teams) {
-  if (!projectnummer) return null;
-  const code = projectnummer.toUpperCase();
-  const team = teams.find((t) => (t.displayName || "").toUpperCase().includes(code));
-  if (team) return { teamId: team.id, kanaalId: null, reden: "teamnaam bevat " + code };
-  for (const t of teams) {
-    const k = (t.kanalen || []).find((k) => (k.displayName || "").toUpperCase().includes(code));
-    if (k) return { teamId: t.id, kanaalId: k.id, reden: "kanaal bevat " + code };
+export function stelBestemmingVoor(projectnummer, teams, teksten = [], config = {}) {
+  if (projectnummer) {
+    const code = projectnummer.toUpperCase();
+    const team = teams.find((t) => (t.displayName || "").toUpperCase().includes(code));
+    if (team) return { teamId: team.id, kanaalId: null, reden: "teamnaam bevat " + code };
+    for (const t of teams) {
+      const k = (t.kanalen || []).find((k) => (k.displayName || "").toUpperCase().includes(code));
+      if (k) return { teamId: t.id, kanaalId: k.id, reden: "kanaal bevat " + code };
+    }
   }
-  return null;
+  return zoekOpNaam(teams, teksten, config);
+}
+
+// ---------- Team zoeken op naam (bv. "Padel Kermt" in het onderwerp) ----------
+
+const STANDAARD_STOPWOORDEN = [
+  "team", "teams", "project", "projecten", "algemeen", "general", "werf", "nieuwbouw", "renovatie",
+  "fase", "bv", "nv", "bvba", "srl", "sa", "en", "de", "het", "van", "voor", "the", "and",
+];
+
+function naamWoorden(tekst, config) {
+  const stop = new Set([...STANDAARD_STOPWOORDEN, ...(config.teamStopwoorden || []).map(normaliseer)]);
+  const zonderCode = (tekst || "").replace(new RegExp(config.projectnummerPatroon || "$^", "gi"), " ");
+  return [...new Set(
+    normaliseer(zonderCode).split(/[^a-z0-9]+/).filter((w) => w.length >= 4 && !/^\d+$/.test(w) && !stop.has(w))
+  )];
+}
+
+/**
+ * teksten: [[...sterke bronnen: onderwerp, bestandsnamen], [...zwakke bronnen: mailtekst]]
+ * Een team past als minstens 2 woorden uit zijn naam voorkomen,
+ * of als zijn naam maar 1 betekenisvol woord heeft (min. 6 letters) en dat voorkomt in onderwerp/bestandsnaam.
+ */
+export function zoekOpNaam(teams, teksten, config) {
+  const [sterk = [], zwak = []] = teksten;
+  const sterkeWoorden = new Set(naamWoorden(sterk.join(" "), config));
+  const alleWoorden = new Set([...sterkeWoorden, ...naamWoorden(zwak.join(" "), config)]);
+  let beste = null;
+
+  const beoordeel = (naam, teamId, kanaalId) => {
+    const woorden = naamWoorden(naam, config);
+    if (!woorden.length) return;
+    const inSterk = woorden.filter((w) => sterkeWoorden.has(w));
+    const inAlles = woorden.filter((w) => alleWoorden.has(w));
+    let score = 0;
+    if (inSterk.length >= 2) score = 10 + inSterk.length;
+    else if (inAlles.length >= 2) score = 5 + inAlles.length;
+    else if (woorden.length === 1 && inSterk.length === 1 && woorden[0].length >= 6) score = 4;
+    if (score && (!beste || score > beste.score)) {
+      beste = { teamId, kanaalId, score, reden: "naam past bij onderwerp/tekst (" + inAlles.join(", ") + ")" };
+    }
+  };
+
+  for (const t of teams) {
+    beoordeel(t.displayName, t.id, null);
+    for (const k of t.kanalen || []) beoordeel(k.displayName, t.id, k.id);
+  }
+  return beste;
 }
 
 export function veiligeBestandsnaam(naam) {

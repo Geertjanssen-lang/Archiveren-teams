@@ -1,5 +1,5 @@
 import * as g from "./graph.js";
-import { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam } from "./classify.js";
+import { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } from "./classify.js";
 import { haalTekst, extensieVan } from "./extract.js";
 
 const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
@@ -7,6 +7,7 @@ const $ = (id) => document.getElementById(id);
 
 let config;
 let teams = [];
+let bekendeCodes = [];
 const kanaalCache = new Map();
 let huidig = null; // { restId, mail, items: [...] }
 let laadTeller = 0;
@@ -41,7 +42,14 @@ async function start() {
       .map(async (t) => { t.kanalen = await laadKanalen(t.id); })
   );
 
-  $("team").innerHTML = teams.map((t) => `<option value="${t.id}">${esc(t.displayName)}</option>`).join("");
+  $("team").innerHTML = `<option value="">— kies een team —</option>` +
+    teams.map((t) => `<option value="${t.id}">${esc(t.displayName)}</option>`).join("");
+
+  // Projectnummers die bij een bestaand team of aanbestedingskanaal horen
+  bekendeCodes = [...new Set(teams.flatMap((t) => [
+    ...zoekProjectnummers(t.displayName, config),
+    ...(t.kanalen || []).flatMap((k) => zoekProjectnummers(k.displayName, config)),
+  ]))];
   $("team").addEventListener("change", () => kiesTeam($("team").value, null).catch(toonFout));
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
 
@@ -65,7 +73,8 @@ async function laadKanalen(teamId) {
 }
 
 async function kiesTeam(teamId, kanaalId) {
-  $("team").value = teamId;
+  $("team").value = teamId || "";
+  if (!teamId) { $("kanaal").innerHTML = ""; return; }
   const k = await laadKanalen(teamId);
   $("kanaal").innerHTML = k
     .map((c) => `<option value="${c.id}">${c.displayName === "General" ? "Algemeen" : esc(c.displayName)}</option>`)
@@ -107,7 +116,8 @@ async function laadMail() {
   const voorstel = stelMetadataVoor(
     { onderwerp: mail.subject, inhoud: mail.body?.content || "", afzenderEmail },
     geanalyseerd,
-    config
+    config,
+    bekendeCodes
   );
 
   const datum = lokaleDatum(mail.receivedDateTime);
@@ -121,8 +131,15 @@ async function laadMail() {
     voorstel: voorstel.mail,
     gemeen,
   }));
+  // Afbeeldingen uit handtekeningen (logo's, sociale media-iconen) apart en dichtgeklapt
+  let beeldenGroep = null;
   geanalyseerd.forEach((b, i) => {
     const handtekeningBeeld = b.isInline || (/^image\//.test(b.contentType || "") && b.grootte < 30000);
+    if (handtekeningBeeld && !beeldenGroep) {
+      beeldenGroep = document.createElement("details");
+      beeldenGroep.className = "beelden";
+      beeldenGroep.innerHTML = "<summary></summary>";
+    }
     huidig.items.push(maakItem({
       soort: "bijlage",
       bron: b,
@@ -130,27 +147,47 @@ async function laadMail() {
       aan: !handtekeningBeeld,
       voorstel: voorstel.bijlagen[i],
       gemeen,
+      doel: handtekeningBeeld ? beeldenGroep : null,
     }));
   });
+  if (beeldenGroep) {
+    beeldenGroep.querySelector("summary").textContent =
+      `Afbeeldingen uit handtekening (${beeldenGroep.querySelectorAll(".item").length}) — niet opgeslagen`;
+    $("items").appendChild(beeldenGroep);
+  }
 
   // Bestemming voorstellen
-  const best = stelBestemmingVoor(voorstel.mail.projectnummer, teams);
+  const best = stelBestemmingVoor(voorstel.mail.projectnummer, teams, [
+    [mail.subject, ...geanalyseerd.map((b) => b.naam)],
+    [zonderGeschiedenis(mail.body?.content || "")],
+  ], config);
   if (best) {
     await kiesTeam(best.teamId, best.kanaalId);
     $("bestemmingReden").textContent = "Voorgesteld: " + best.reden;
+    // Team gevonden op naam maar geen projectnummer in de mail: neem het nummer uit de team-/kanaalnaam over
+    if (!voorstel.mail.projectnummer) {
+      const team = teams.find((t) => t.id === best.teamId);
+      const kanaal = (team?.kanalen || []).find((k) => k.id === best.kanaalId);
+      const code = zoekProjectnummers(kanaal?.displayName || team?.displayName || "", config)[0];
+      if (code) {
+        for (const it of huidig.items) {
+          const veld = it.el.querySelector(".projectnummer");
+          if (!veld.value) veld.value = code;
+        }
+      }
+    }
   } else {
-    const vorig = leesVorige();
-    const teamId = vorig && teams.some((t) => t.id === vorig.teamId) ? vorig.teamId : teams[0]?.id;
-    if (teamId) await kiesTeam(teamId, vorig?.kanaalId);
+    // Geen herkenning: niets vooraf kiezen, om verkeerd opslaan te vermijden
+    await kiesTeam("", null);
     $("bestemmingReden").textContent = voorstel.mail.projectnummer
       ? `Geen team gevonden voor ${voorstel.mail.projectnummer} — kies zelf.`
-      : "Geen projectnummer gevonden — laatst gebruikte bestemming gekozen.";
+      : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
   }
   const extra = voorstel.mail.onderaannemerReden ? ` · onderaannemer herkend (${voorstel.mail.onderaannemerReden})` : "";
   status(`Klaar om op te slaan. Controleer de voorstellen.${extra}`);
 }
 
-function maakItem({ soort, bron, naam, aan, voorstel, gemeen }) {
+function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel }) {
   const el = $("itemSjabloon").content.firstElementChild.cloneNode(true);
   const types = [...(voorstel.documenttype || [])];
   const q = (s) => el.querySelector(s);
@@ -203,7 +240,7 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen }) {
       tekenChips();
     });
   }
-  $("items").appendChild(el);
+  (doel || $("items")).appendChild(el);
   return item;
 }
 
@@ -213,6 +250,7 @@ async function opslaan() {
   if (!huidig) return;
   const teamId = $("team").value;
   const kanaalId = $("kanaal").value;
+  if (!teamId || !kanaalId) { status("Kies eerst een team en kanaal.", true); return; }
   const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
   if (!gekozen.length) { status("Niets aangevinkt om op te slaan.", true); return; }
 
