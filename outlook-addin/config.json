@@ -8,6 +8,8 @@
 
   "aanbestedingsTeams": ["Aanbestedingen"],
 
+  "teamStopwoorden": ["jaraco"],
+
   "mailCategorie": "briefwisseling",
 
   "drempel": 3,
