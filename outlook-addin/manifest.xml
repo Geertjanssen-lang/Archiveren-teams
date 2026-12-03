@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Vervang overal https://JOUW-HOSTING door het adres waar de bestanden gehost worden (zie HANDLEIDING.md). -->
+<!-- Ingevuld voor geertjanssen-lang.github.io/Archiveren-teams/outlook-addin -->
 <OfficeApp xmlns="http://schemas.microsoft.com/office/appforoffice/1.1"
            xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
            xmlns:bt="http://schemas.microsoft.com/office/officeappbasictypes/1.0"
@@ -11,11 +11,11 @@
   <DefaultLocale>nl-NL</DefaultLocale>
   <DisplayName DefaultValue="Archiveren naar Teams" />
   <Description DefaultValue="Sla een e-mail en zijn bijlagen op in Teams, met automatisch voorgestelde metadata." />
-  <IconUrl DefaultValue="https://JOUW-HOSTING/assets/icon-64.png" />
-  <HighResolutionIconUrl DefaultValue="https://JOUW-HOSTING/assets/icon-128.png" />
-  <SupportUrl DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+  <IconUrl DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-64.png" />
+  <HighResolutionIconUrl DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-128.png" />
+  <SupportUrl DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/taskpane.html" />
   <AppDomains>
-    <AppDomain>https://JOUW-HOSTING</AppDomain>
+    <AppDomain>https://geertjanssen-lang.github.io</AppDomain>
     <AppDomain>https://login.microsoftonline.com</AppDomain>
   </AppDomains>
   <Hosts>
@@ -29,7 +29,7 @@
   <FormSettings>
     <Form xsi:type="ItemRead">
       <DesktopSettings>
-        <SourceLocation DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+        <SourceLocation DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/taskpane.html" />
         <RequestedHeight>250</RequestedHeight>
       </DesktopSettings>
     </Form>
@@ -78,12 +78,12 @@
       </Hosts>
       <Resources>
         <bt:Images>
-          <bt:Image id="i16" DefaultValue="https://JOUW-HOSTING/assets/icon-16.png" />
-          <bt:Image id="i32" DefaultValue="https://JOUW-HOSTING/assets/icon-32.png" />
-          <bt:Image id="i80" DefaultValue="https://JOUW-HOSTING/assets/icon-80.png" />
+          <bt:Image id="i16" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-16.png" />
+          <bt:Image id="i32" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-32.png" />
+          <bt:Image id="i80" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-80.png" />
         </bt:Images>
         <bt:Urls>
-          <bt:Url id="paneUrl" DefaultValue="https://JOUW-HOSTING/taskpane.html" />
+          <bt:Url id="paneUrl" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/taskpane.html" />
         </bt:Urls>
         <bt:ShortStrings>
           <bt:String id="grpLabel" DefaultValue="Teams-archief" />

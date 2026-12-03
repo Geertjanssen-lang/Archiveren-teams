@@ -1,8 +1,8 @@
 {
   "_uitleg": "Pas dit bestand aan om de herkenning te sturen. Na wijzigen opnieuw uploaden naar de hosting. Zie HANDLEIDING.md.",
 
-  "clientId": "VUL-HIER-DE-APPLICATION-CLIENT-ID-IN",
-  "tenantId": "VUL-HIER-DE-DIRECTORY-TENANT-ID-IN",
+  "clientId": "96566fe5-acc6-43be-b697-3f9029ad97fc",
+  "tenantId": "779d4894-cc3e-49c9-a9f9-387ff6a4b45d",
 
   "projectnummerPatroon": "[A-Z]{2}\\d{2}-\\d{2,3}",
 
