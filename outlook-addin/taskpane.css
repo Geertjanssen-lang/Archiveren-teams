@@ -11,6 +11,7 @@ body { margin: 0; font: 13px/1.4 "Segoe UI", system-ui, sans-serif; color: var(-
 header { padding: 12px 14px 8px; border-bottom: 1px solid var(--rand); position: sticky; top: 0; background: #fff; z-index: 2; }
 h1 { font-size: 16px; margin: 0 0 4px; font-weight: 600; }
 h2 { font-size: 12px; text-transform: uppercase; letter-spacing: .04em; color: var(--zacht); margin: 0 0 8px; font-weight: 600; }
+.versie { font-size: 11px; font-weight: 400; color: var(--zacht); }
 .status { color: var(--zacht); font-size: 12px; min-height: 1.4em; }
 .status.fout { color: var(--fout); }
 main { padding: 12px 14px 40px; }
@@ -40,6 +41,10 @@ button { font: inherit; cursor: pointer; }
 .primair:disabled { opacity: .5; cursor: default; }
 .link { background: none; border: 0; color: var(--accent); padding: 0; font-size: 12px; }
 .acties { position: sticky; bottom: 0; background: #fff; padding: 8px 0; }
+
+.beelden { margin-bottom: 10px; }
+.beelden summary { cursor: pointer; color: var(--zacht); font-size: 12px; padding: 4px 0; }
+.beelden .item { margin-top: 6px; }
 
 #resultaat ul { padding-left: 18px; }
 #resultaat .ok { color: var(--ok); }

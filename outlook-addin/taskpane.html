@@ -5,8 +5,16 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Archiveren naar Teams</title>
   <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
-  <link rel="stylesheet" href="taskpane.css" />
-  <script type="module" src="js/app.js"></script>
+  <!-- Versienummer in de adressen zodat Outlook nooit een oude kopie uit zijn cache gebruikt -->
+  <script>
+    window.LAADVERSIE = "?v=" + Date.now();
+    document.write('<link rel="stylesheet" href="taskpane.css' + window.LAADVERSIE + '" />');
+  </script>
+  <script type="module">
+    import("./js/app.js" + window.LAADVERSIE).catch((e) => {
+      document.getElementById("status").textContent = "Fout bij laden: " + e.message;
+    });
+  </script>
 </head>
 <body>
   <header>
