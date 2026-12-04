@@ -1,9 +1,9 @@
-export const VERSIE = "1.4.1";
+export const VERSIE = "1.5.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
 const g = await import("./graph.js" + V);
-const { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } = await import("./classify.js" + V);
+const { stelMetadataVoor, stelBestemmingVoor, stelSubmapVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } = await import("./classify.js" + V);
 const { haalTekst, extensieVan } = await import("./extract.js" + V);
 
 const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
@@ -61,6 +61,13 @@ async function start() {
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
   $("lijstOnderaannemers").innerHTML = (config.onderaannemers || []).map((o) => `<option value="${esc(o.naam)}">`).join("");
+
+  // Zoeken in het archief: opent de zoekpagina in een browservenster, met het projectnummer van de mail
+  $("zoeken").addEventListener("click", () => {
+    const project = huidig?.items?.[0]?.el.querySelector(".projectnummer").value.trim() || "";
+    const url = new URL("zoeken.html", location.href).href.split("?")[0] + (project ? "?project=" + encodeURIComponent(project) : "");
+    try { Office.context.ui.openBrowserWindow(url); } catch { window.open(url, "_blank"); }
+  });
 
   // Bij een vastgezet paneel: nieuwe mail geselecteerd → opnieuw analyseren
   // Beide gebeurtenissen kunnen tegelijk komen: even wachten en dan één keer laden
@@ -339,11 +346,20 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   q(".aan").addEventListener("change", () => el.classList.toggle("uit", !q(".aan").checked));
   q(".projectnummer").value = voorstel.projectnummer || "";
   q(".onderaannemer").value = voorstel.onderaannemer || "";
-  // Submap: voorstel uit config.submappen; keuzelijst wordt gevuld zodra het kanaal gekend is
-  const voorstelMap = (config.submappen || {})[types.find((t) => t !== config.mailCategorie)] || "";
-  q(".submapKeuze").dataset.voorstel = voorstelMap;
-  vulSubmapKeuze(el, voorstelMap);
+  // Submap: voorstel uit de lijst config.submappen (documenttype → submap, volgorde = voorrang).
+  // Volgt de documenttypes automatisch, tot je zelf een map kiest.
+  let mapZelfGekozen = false;
+  const stelMapVoor = () => {
+    if (mapZelfGekozen) return;
+    const voorstelMap = stelSubmapVoor(types, config);
+    q(".submapKeuze").dataset.voorstel = voorstelMap;
+    vulSubmapKeuze(el, voorstelMap);
+    q(".submapReden").textContent = voorstelMap ? "automatisch op basis van documenttype" : "";
+  };
+  stelMapVoor();
   q(".submapKeuze").addEventListener("change", () => {
+    mapZelfGekozen = true;
+    q(".submapReden").textContent = "zelf gekozen";
     const nieuw = q(".submapKeuze").value === NIEUW;
     q(".nieuweMap").hidden = !nieuw;
     if (nieuw) q(".nieuweMap").focus();
@@ -352,6 +368,7 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   });
   // Nieuwe mapnaam bij de mail: ook doorgeven aan de bijlagen
   q(".nieuweMap").addEventListener("input", () => {
+    mapZelfGekozen = true;
     if (soort === "bijlage") item.mapHandmatig = true;
     else geefSubmapDoor(groep);
   });
@@ -360,6 +377,7 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
     (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "");
 
   const tekenChips = () => {
+    stelMapVoor();
     q(".chips").innerHTML = "";
     for (const t of types) {
       const chip = document.createElement("span");
@@ -392,9 +410,9 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
       types.splice(0, types.length, ...m.types.filter((t) => t !== config.mailCategorie));
       q(".projectnummer").value = m.el.querySelector(".projectnummer").value;
       q(".onderaannemer").value = m.el.querySelector(".onderaannemer").value;
-      vulSubmapKeuze(el, leesSubmap(m.el));
       item.mapHandmatig = false;
-      tekenChips();
+      mapZelfGekozen = false;
+      tekenChips(); // submap volgt de overgenomen types
     });
   }
   (doel || $("items")).appendChild(el);

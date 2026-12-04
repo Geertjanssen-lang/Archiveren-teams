@@ -298,3 +298,21 @@ export function veiligeBestandsnaam(naam) {
     .replace(/^[\s.]+|[\s.]+$/g, "")
     .slice(0, 180) || "zonder naam";
 }
+
+// ---------- Submap voorstellen ----------
+
+/**
+ * Kiest de submap op basis van de documenttypes.
+ * config.submappen is de lijst "documenttype → submap". De volgorde in die lijst is de voorrang:
+ * staat "briefwisseling" bovenaan, dan gaat alles met het type briefwisseling naar die map,
+ * ook als er nog andere types bij staan.
+ * Hoofdletters en accenten in de types maken niet uit.
+ */
+export function stelSubmapVoor(types, config) {
+  const lijst = Object.entries(config.submappen || {});
+  const aanwezig = new Set((types || []).map((t) => normaliseer(t).trim()));
+  for (const [type, map] of lijst) {
+    if (map && aanwezig.has(normaliseer(type).trim())) return map;
+  }
+  return "";
+}
