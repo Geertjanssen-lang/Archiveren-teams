@@ -40,15 +40,12 @@
   "_uitleg_submappen": "Welk documenttype naar welke submap gaat. Volgorde = voorrang: het eerste type in deze lijst dat bij een bestand hoort, bepaalt de submap. Laat een submap leeg (\"\") om rechtstreeks in de kanaalmap op te slaan. Een schuine streep maakt een map in een map, bv. \"Facturen/Onderaannemers\".",
 
   "submappen": {
-    "briefwisseling":     "Briefwisseling",
-    "werfverslag":        "Werfverslag",
-    "vorderingsstaat OA": "Vorderingsstaat OA",
-    "vorderingsstaat":    "Vorderingsstaat",
-    "verrekening":        "Verrekening",
-    "factuur":            "Factuur",
-    "offerte":            "Offerte",
-    "stabiliteit":        "Stabiliteit",
-    "plan":               "Plan",
-    "leverbon":           "Leverbon"
+    "briefwisseling":     "04_Briefwisseling",
+    "werfverslag":        "01_Contract/04_Rapporten_Verslagen",
+    "vorderingsstaat OA": "10_Bestellingen_OA-LEV/Vorderingsstaten OA",
+    "verrekening":        "11_Verrekeningen_Klant",
+    "offerte":            "09_Offertes_OA-LEV",
+    "stabiliteit":        "02_Plannen_Uitvoering/02_Stabiliteit",
+    "plan":               "02_Plannen_Uitvoering"
   }
 }
