@@ -98,6 +98,21 @@ export async function kanaalMap(teamId, kanaalId) {
   return { driveId: f.parentReference.driveId, itemId: f.id, webUrl: f.webUrl };
 }
 
+/** Submappen van een kanaalmap, tot 2 niveaus diep, als paden ("Offertes", "Offertes/2026"). */
+export async function submappen(driveId, mapId, diepte = 2, voorvoegsel = "") {
+  const kinderen = await alles(`/drives/${driveId}/items/${mapId}/children?$select=id,name,folder&$top=200`);
+  const mappen = kinderen.filter((k) => k.folder).sort((a, b) => a.name.localeCompare(b.name, "nl"));
+  const paden = [];
+  for (const m of mappen) {
+    const pad = voorvoegsel + m.name;
+    paden.push(pad);
+    if (diepte > 1 && m.folder.childCount > 0) {
+      paden.push(...(await submappen(driveId, m.id, diepte - 1, pad + "/")));
+    }
+  }
+  return paden;
+}
+
 // ---------- Kolommen in de documentbibliotheek ----------
 
 const kolomCache = new Map(); // driveId -> {logisch: interneNaam}

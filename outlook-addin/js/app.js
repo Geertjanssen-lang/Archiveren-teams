@@ -1,6 +1,10 @@
-import * as g from "./graph.js";
-import { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } from "./classify.js";
-import { haalTekst, extensieVan } from "./extract.js";
+export const VERSIE = "1.3";
+
+// Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
+const V = new URL(import.meta.url).search;
+const g = await import("./graph.js" + V);
+const { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } = await import("./classify.js" + V);
+const { haalTekst, extensieVan } = await import("./extract.js" + V);
 
 const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
 const $ = (id) => document.getElementById(id);
@@ -25,6 +29,7 @@ function toonFout(e) {
 }
 
 async function start() {
+  document.querySelector("h1").insertAdjacentHTML("beforeend", ` <span class="versie">v${VERSIE}</span>`);
   status("Configuratie laden…");
   config = await (await fetch("config.json", { cache: "no-store" })).json();
 
@@ -51,6 +56,7 @@ async function start() {
     ...(t.kanalen || []).flatMap((k) => zoekProjectnummers(k.displayName, config)),
   ]))];
   $("team").addEventListener("change", () => kiesTeam($("team").value, null).catch(toonFout));
+  $("kanaal").addEventListener("change", () => laadMappen().catch(toonFout));
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
@@ -80,12 +86,77 @@ async function kiesTeam(teamId, kanaalId) {
     .map((c) => `<option value="${c.id}">${c.displayName === "General" ? "Algemeen" : esc(c.displayName)}</option>`)
     .join("");
   if (kanaalId && k.some((c) => c.id === kanaalId)) $("kanaal").value = kanaalId;
+  await laadMappen();
+}
+
+// ---------- Submappen van het gekozen kanaal ----------
+
+const NIEUW = "__nieuw__";
+const kanaalMapCache = new Map();
+let mappen = [];
+let mappenTeller = 0;
+
+async function kanaalMapVan(teamId, kanaalId) {
+  const sleutel = teamId + "|" + kanaalId;
+  if (!kanaalMapCache.has(sleutel)) kanaalMapCache.set(sleutel, await g.kanaalMap(teamId, kanaalId));
+  return kanaalMapCache.get(sleutel);
+}
+
+async function laadMappen() {
+  const mijn = ++mappenTeller;
+  const teamId = $("team").value;
+  const kanaalId = $("kanaal").value;
+  const items = huidig?.items || [];
+  const keuzes = new Map(items.map((it) => [it, leesSubmap(it.el)])); // huidige keuze bewaren
+  mappen = [];
+  if (teamId && kanaalId) {
+    zetMapLaden(true);
+    try {
+      const map = await kanaalMapVan(teamId, kanaalId);
+      const paden = await g.submappen(map.driveId, map.itemId);
+      if (mijn !== mappenTeller) return; // intussen ander kanaal gekozen
+      mappen = paden;
+    } catch (e) {
+      console.warn("Submappen ophalen mislukt", e);
+    }
+  }
+  if (mijn !== mappenTeller) return;
+  for (const it of items) vulSubmapKeuze(it.el, keuzes.get(it));
+}
+
+function zetMapLaden(bezig) {
+  for (const it of huidig?.items || []) {
+    const sel = it.el.querySelector(".submapKeuze");
+    if (bezig) sel.innerHTML = `<option value="">Mappen laden…</option>`;
+  }
+}
+
+function vulSubmapKeuze(el, gewenst) {
+  const sel = el.querySelector(".submapKeuze");
+  const invoer = el.querySelector(".nieuweMap");
+  const waarde = (gewenst || "").trim().replace(/^\/+|\/+$/g, "");
+  sel.innerHTML =
+    `<option value="">(rechtstreeks in kanaalmap)</option>` +
+    mappen.map((p) => `<option value="${esc(p)}">${esc(p.split("/").length > 1 ? "   └ " + p.split("/").pop() : p)}</option>`).join("") +
+    `<option value="${NIEUW}">+ Nieuwe map…</option>`;
+  const bestaand = mappen.find((p) => p.toLowerCase() === waarde.toLowerCase());
+  if (!waarde) { sel.value = ""; invoer.hidden = true; }
+  else if (bestaand) { sel.value = bestaand; invoer.hidden = true; }
+  else { sel.value = NIEUW; invoer.hidden = false; invoer.value = waarde; }
+}
+
+function leesSubmap(el) {
+  const sel = el.querySelector(".submapKeuze");
+  if (sel.value === NIEUW) return el.querySelector(".nieuweMap").value.trim();
+  if (sel.options.length <= 1 && sel.dataset.voorstel) return sel.dataset.voorstel; // nog niet geladen
+  return sel.value;
 }
 
 // ---------- Mail analyseren ----------
 
 async function laadMail() {
   const mijnLading = ++laadTeller;
+  toonFormulier();
   $("resultaat").innerHTML = "";
   $("items").innerHTML = "";
   const item = Office.context.mailbox.item;
@@ -199,7 +270,15 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel }) {
   q(".aan").addEventListener("change", () => el.classList.toggle("uit", !q(".aan").checked));
   q(".projectnummer").value = voorstel.projectnummer || "";
   q(".onderaannemer").value = voorstel.onderaannemer || "";
-  q(".submap").value = (config.submappen || {})[types.find((t) => t !== config.mailCategorie)] || "";
+  // Submap: voorstel uit config.submappen; keuzelijst wordt gevuld zodra het kanaal gekend is
+  const voorstelMap = (config.submappen || {})[types.find((t) => t !== config.mailCategorie)] || "";
+  q(".submapKeuze").dataset.voorstel = voorstelMap;
+  vulSubmapKeuze(el, voorstelMap);
+  q(".submapKeuze").addEventListener("change", () => {
+    const nieuw = q(".submapKeuze").value === NIEUW;
+    q(".nieuweMap").hidden = !nieuw;
+    if (nieuw) q(".nieuweMap").focus();
+  });
   q(".reden").textContent =
     (voorstel.redenen?.length ? "Herkend: " + voorstel.redenen.join(" · ") : "") +
     (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "");
@@ -258,7 +337,7 @@ async function opslaan() {
   const verslag = [];
   try {
     status("Bestemming voorbereiden…");
-    const map = await g.kanaalMap(teamId, kanaalId);
+    const map = await kanaalMapVan(teamId, kanaalId);
     const categorieen = [...new Set([config.mailCategorie, ...Object.keys(config.categorieen)])];
     const kolommen = await g.zorgVoorKolommen(map.driveId, categorieen);
 
@@ -270,7 +349,7 @@ async function opslaan() {
         const buffer = item.soort === "mail"
           ? await g.haalMailMime(huidig.restId)
           : item.bron.buffer || await g.haalBijlage(huidig.restId, item.bron.id);
-        const mapId = await g.zorgVoorMap(map.driveId, map.itemId, q(".submap").value);
+        const mapId = await g.zorgVoorMap(map.driveId, map.itemId, leesSubmap(item.el));
         const bestand = await g.upload(map.driveId, mapId, naam, buffer);
         try {
           await g.zetMetadata(map.driveId, bestand.id, kolommen, {
@@ -280,12 +359,12 @@ async function opslaan() {
             opmerking: q(".opmerking").value.trim(),
             ...item.gemeen,
           });
-          verslag.push({ ok: true, naam: bestand.name, url: bestand.webUrl });
+          verslag.push({ ok: true, item, naam: bestand.name, url: bestand.webUrl, map: leesSubmap(item.el) });
         } catch (e) {
-          verslag.push({ ok: false, naam: bestand.name, url: bestand.webUrl, fout: "opgeslagen, maar metadata niet gezet: " + e.message });
+          verslag.push({ ok: false, item, naam: bestand.name, url: bestand.webUrl, fout: "opgeslagen, maar metadata niet gezet: " + e.message });
         }
       } catch (e) {
-        verslag.push({ ok: false, naam, fout: e.message });
+        verslag.push({ ok: false, item, naam, fout: e.message });
       }
     }
     bewaarVorige(teamId, kanaalId);
@@ -293,11 +372,45 @@ async function opslaan() {
     $("opslaan").disabled = false;
   }
 
-  const fouten = verslag.filter((v) => !v.ok).length;
-  status(fouten ? `${verslag.length - fouten} opgeslagen, ${fouten} met problemen.` : `${verslag.length} bestand(en) opgeslagen.`, fouten > 0);
-  $("resultaat").innerHTML = "<ul>" + verslag.map((v) =>
-    `<li class="${v.ok ? "ok" : "fout"}">${v.url ? `<a href="${esc(v.url)}" target="_blank">${esc(v.naam)}</a>` : esc(v.naam)}${v.fout ? " — " + esc(v.fout) : " ✓"}</li>`
+  const lijst = (rijen) => "<ul>" + rijen.map((v) =>
+    `<li class="${v.ok ? "ok" : "fout"}">${v.url ? `<a href="${esc(v.url)}" target="_blank">${esc(v.naam)}</a>` : esc(v.naam)}` +
+    `${v.map ? ` <span class="reden">(${esc(v.map)})</span>` : ""}${v.fout ? " — " + esc(v.fout) : ""}</li>`
   ).join("") + "</ul>";
+
+  const fouten = verslag.filter((v) => !v.ok);
+  const goed = verslag.filter((v) => v.ok);
+  const teamNaam = $("team").selectedOptions[0]?.textContent || "";
+  const kanaalNaam = $("kanaal").selectedOptions[0]?.textContent || "";
+
+  if (!fouten.length) {
+    // Alles gelukt: formulier leegmaken en bevestiging tonen
+    toonKlaar(goed, teamNaam, kanaalNaam, lijst);
+    return;
+  }
+  // Deels mislukt: gelukte items uit het formulier halen, mislukte laten staan om opnieuw te proberen
+  for (const v of goed) {
+    v.item.el.remove();
+    huidig.items = huidig.items.filter((i) => i !== v.item);
+  }
+  status(`${goed.length} opgeslagen, ${fouten.length} met problemen — zie hieronder.`, true);
+  $("resultaat").innerHTML = lijst(verslag);
+}
+
+function toonKlaar(goed, teamNaam, kanaalNaam, lijst) {
+  $("formulier").hidden = true;
+  $("items").innerHTML = "";
+  $("resultaat").innerHTML = "";
+  huidig = null;
+  $("klaarTitel").textContent = goed.length === 1 ? "1 bestand opgeslagen" : `${goed.length} bestanden opgeslagen`;
+  $("klaarBestemming").textContent = `in ${teamNaam} › ${kanaalNaam}`;
+  $("klaarLijst").innerHTML = lijst(goed);
+  $("klaar").hidden = false;
+  status("Klaar.");
+}
+
+function toonFormulier() {
+  $("klaar").hidden = true;
+  $("formulier").hidden = false;
 }
 
 // ---------- Hulpjes ----------
