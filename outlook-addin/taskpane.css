@@ -61,3 +61,6 @@ button { font: inherit; cursor: pointer; }
 #resultaat ul { padding-left: 18px; }
 #resultaat .ok { color: var(--ok); }
 #resultaat .fout { color: var(--fout); }
+
+.kop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.submapReden { font-style: italic; }

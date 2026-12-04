@@ -16,6 +16,7 @@
 
   "categorieen": {
     "briefwisseling":     ["briefwisseling", "correspondentie"],
+    "werfverslag":        ["werfverslag*", "werfvergadering*", "verslag werfvergadering", "verslag werfbezoek", "werfbezoek*", "pv werfvergadering"],
     "offerte":            ["offerte*", "prijsofferte*", "prijsaanbod", "prijsopgave", "aanbieding", "devis", "offre"],
     "plan":               ["plan", "plannen", "grondplan*", "doorsnede*", "snede", "sneden", "gevelplan*", "gevelzicht*", "uitvoeringsplan*", "detailplan*", "tekening*", "plans"],
     "factuur":            ["factuur", "facturen", "faktuur", "creditnota*", "facture", "invoice"],
@@ -36,5 +37,18 @@
     { "naam": "Voorbeeld Bouw bv", "aliassen": ["Voorbeeld Bouw"], "domeinen": ["voorbeeldbouw.be"] }
   ],
 
-  "submappen": {}
+  "_uitleg_submappen": "Welk documenttype naar welke submap gaat. Volgorde = voorrang: het eerste type in deze lijst dat bij een bestand hoort, bepaalt de submap. Laat een submap leeg (\"\") om rechtstreeks in de kanaalmap op te slaan. Een schuine streep maakt een map in een map, bv. \"Facturen/Onderaannemers\".",
+
+  "submappen": {
+    "briefwisseling":     "Briefwisseling",
+    "werfverslag":        "Werfverslag",
+    "vorderingsstaat OA": "Vorderingsstaat OA",
+    "vorderingsstaat":    "Vorderingsstaat",
+    "verrekening":        "Verrekening",
+    "factuur":            "Factuur",
+    "offerte":            "Offerte",
+    "stabiliteit":        "Stabiliteit",
+    "plan":               "Plan",
+    "leverbon":           "Leverbon"
+  }
 }

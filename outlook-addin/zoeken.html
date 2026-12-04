@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Zoeken in Teams-archief</title>
+  <!-- Nodig om als tabblad/app in Teams te werken; buiten Teams doet dit niets -->
+  <script src="https://cdn.jsdelivr.net/npm/@microsoft/teams-js@2.60.0"></script>
+  <script>
+    window.LAADVERSIE = "?v=" + Date.now();
+    document.write('<link rel="stylesheet" href="taskpane.css' + window.LAADVERSIE + '" />');
+    document.write('<link rel="stylesheet" href="zoeken.css' + window.LAADVERSIE + '" />');
+  </script>
+  <script type="module">
+    import("./js/zoeken.js" + window.LAADVERSIE).catch((e) => {
+      document.getElementById("status").textContent = "Fout bij laden: " + e.message;
+    });
+  </script>
+</head>
+<body class="zoekpagina">
+  <header>
+    <h1>Zoeken in Teams-archief</h1>
+    <div id="status" class="status">Bezig met laden…</div>
+  </header>
+
+  <!-- Enkel zichtbaar bij het toevoegen als tabblad in een Teams-kanaal -->
+  <section id="configuratie" class="blok" hidden>
+    <p>Dit tabblad toont de zoekpagina, standaard gefilterd op <strong>dit team</strong>.
+       Je kunt daarna nog altijd "Alle teams" kiezen.</p>
+    <p>Klik op <strong>Opslaan</strong>.</p>
+  </section>
+
+  <main id="inhoud" hidden>
+    <form id="filters" class="filters" autocomplete="off">
+      <label class="breed">Zoekterm <span class="hint">(bestandsnaam, opmerking, afzender …)</span>
+        <input type="search" id="fTekst" placeholder="bv. dakwerken" />
+      </label>
+      <label>Projectnummer
+        <input type="text" id="fProject" placeholder="bv. JU26-21" />
+      </label>
+      <label>Documenttype
+        <select id="fType"></select>
+      </label>
+      <label>Submap
+        <select id="fSubmap"></select>
+      </label>
+      <label>Onderaannemer
+        <input type="text" id="fOA" list="lijstOA" />
+      </label>
+      <label>Team
+        <select id="fTeam"></select>
+      </label>
+      <label>Datum van
+        <input type="date" id="fVan" />
+      </label>
+      <label>Datum tot
+        <input type="date" id="fTot" />
+      </label>
+      <div class="knoppen breed">
+        <button type="submit" class="primair">Zoeken</button>
+        <button type="button" id="wissen" class="link">Filters wissen</button>
+        <button type="button" id="vernieuwen" class="link" title="Bestanden opnieuw ophalen uit Teams">Vernieuwen</button>
+      </div>
+    </form>
+    <datalist id="lijstOA"></datalist>
+
+    <div id="aantal" class="aantal"></div>
+    <ul id="resultaten" class="resultaten"></ul>
+  </main>
+</body>
+</html>

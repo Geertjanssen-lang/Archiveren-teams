@@ -18,7 +18,10 @@
 </head>
 <body>
   <header>
-    <h1>Archiveren naar Teams</h1>
+    <div class="kop">
+      <h1>Archiveren naar Teams</h1>
+      <button type="button" id="zoeken" class="link" title="Bestanden zoeken op metadata">🔍 Zoeken in archief</button>
+    </div>
     <div id="status" class="status">Bezig met laden…</div>
   </header>
 
@@ -74,7 +77,7 @@
         </div>
         <label class="veld"><span class="lbl">Projectnummer</span><input type="text" class="projectnummer" /></label>
         <label class="veld"><span class="lbl">Onderaannemer</span><input type="text" class="onderaannemer" list="lijstOnderaannemers" /></label>
-        <label class="veld"><span class="lbl">Submap</span>
+        <label class="veld"><span class="lbl">Submap <span class="submapReden"></span></span>
           <select class="submapKeuze"></select>
           <input type="text" class="submap nieuweMap" placeholder="Naam nieuwe map (bv. Offertes of Offertes/2026)" hidden />
         </label>

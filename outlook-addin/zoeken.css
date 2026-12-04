@@ -1,0 +1,34 @@
+/* Aanvulling op taskpane.css voor de zoekpagina (bredere schermen) */
+body.zoekpagina main, body.zoekpagina header { max-width: 1100px; margin: 0 auto; }
+body.zoekpagina header { position: static; }
+.hint { color: var(--zacht); font-size: 11px; }
+
+.filters {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 4px 12px;
+  padding: 12px;
+  background: #f7f7fb;
+  border: 1px solid var(--rand);
+  border-radius: 6px;
+  margin-bottom: 12px;
+}
+.filters label { font-size: 12px; color: var(--zacht); margin-bottom: 4px; }
+.filters input, .filters select { margin-top: 2px; color: var(--tekst); width: 100%; padding: 5px 7px; border: 1px solid var(--rand); border-radius: 4px; font: inherit; background: #fff; }
+.filters .breed { grid-column: 1 / -1; }
+.knoppen { display: flex; align-items: center; gap: 16px; margin-top: 4px; }
+.knoppen .primair { width: auto; }
+
+.aantal { font-size: 12px; color: var(--zacht); margin: 4px 0 8px; }
+.resultaten { list-style: none; padding: 0; margin: 0; }
+.resultaat { border: 1px solid var(--rand); border-radius: 6px; padding: 8px 10px; margin-bottom: 8px; }
+.resultaat:hover { border-color: var(--accent); }
+.rkop { display: flex; gap: 6px; align-items: center; }
+.rnaam { font-weight: 600; color: var(--tekst); text-decoration: none; word-break: break-word; }
+.rnaam:hover { text-decoration: underline; color: var(--accent); }
+.resultaat .chips { margin: 4px 0 2px 22px; }
+.chip { padding-right: 9px; }
+.rmeta { font-size: 12px; color: var(--zacht); margin-left: 22px; }
+.racties { margin: 4px 0 0 22px; display: flex; gap: 14px; font-size: 12px; }
+.racties a { color: var(--accent); text-decoration: none; }
+.racties a:hover { text-decoration: underline; }
