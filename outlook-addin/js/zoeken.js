@@ -13,6 +13,7 @@ let config;
 let teams = [];
 const cache = new Map(); // teamId -> {bestanden, heeftMetadata}
 let zoekTeller = 0;
+let zoekBezig = false;
 
 function status(tekst, fout = false) {
   $("status").textContent = tekst;
@@ -72,7 +73,8 @@ async function start() {
   const teamId = param.get("team") || teamsContext?.team?.groupId;
   if (teamId && teams.some((t) => t.id === teamId)) $("fTeam").value = teamId;
 
-  $("filters").addEventListener("submit", (e) => { e.preventDefault(); zoek().catch(toonFout); });
+  let wacht;
+  $("filters").addEventListener("submit", (e) => { e.preventDefault(); clearTimeout(wacht); zoek().catch(toonFout); });
   $("wissen").addEventListener("click", () => {
     for (const id of ["fTekst", "fProject", "fOA", "fVan", "fTot"]) $(id).value = "";
     $("fType").value = "";
@@ -82,7 +84,6 @@ async function start() {
   $("vernieuwen").addEventListener("click", () => { cache.clear(); zoek().catch(toonFout); });
   // Na het laden filtert elke wijziging meteen (zonder opnieuw op te halen)
   for (const id of ["fType", "fSubmap", "fTeam", "fVan", "fTot"]) $(id).addEventListener("change", () => zoek().catch(toonFout));
-  let wacht;
   for (const id of ["fTekst", "fProject", "fOA"]) {
     $(id).addEventListener("input", () => { clearTimeout(wacht); wacht = setTimeout(() => zoek(true).catch(toonFout), 350); });
   }
@@ -135,15 +136,25 @@ async function laadTeam(team) {
 }
 
 async function zoek(enkelUitCache = false) {
-  const mijnZoek = ++zoekTeller;
   const doel = teZoekenTeams();
   const ontbrekend = doel.filter((t) => !cache.has(t.id));
 
   if (ontbrekend.length && enkelUitCache) {
-    // Tijdens het typen niet alles ophalen; dat gebeurt bij Enter of de knop Zoeken
-    status(`Druk op Enter of Zoeken om ${ontbrekend.length} team(s) te doorzoeken.`);
+    // Tijdens het typen niet alles ophalen; dat gebeurt bij Enter of de knop Zoeken.
+    // (Geen teller ophogen: een lopende zoekopdracht mag gewoon afwerken.)
+    if (!zoekBezig) status(`Druk op Enter of Zoeken om ${ontbrekend.length} team(s) te doorzoeken.`);
     return;
   }
+  const mijnZoek = ++zoekTeller;
+  zoekBezig = true;
+  try {
+    await voerZoekUit(mijnZoek, doel, ontbrekend);
+  } finally {
+    if (mijnZoek === zoekTeller) zoekBezig = false;
+  }
+}
+
+async function voerZoekUit(mijnZoek, doel, ontbrekend) {
 
   // Gelijktijdig ophalen, maar niet meer dan 4 teams tegelijk
   let klaar = doel.length - ontbrekend.length;
