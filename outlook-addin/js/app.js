@@ -1,4 +1,4 @@
-export const VERSIE = "1.3";
+export const VERSIE = "1.4";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -63,7 +63,14 @@ async function start() {
   $("lijstOnderaannemers").innerHTML = (config.onderaannemers || []).map((o) => `<option value="${esc(o.naam)}">`).join("");
 
   // Bij een vastgezet paneel: nieuwe mail geselecteerd → opnieuw analyseren
-  Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, () => laadMail().catch(toonFout));
+  // Beide gebeurtenissen kunnen tegelijk komen: even wachten en dan één keer laden
+  let wachter;
+  const herlaad = () => { clearTimeout(wachter); wachter = setTimeout(() => laadMail().catch(toonFout), 400); };
+  Office.context.mailbox.addHandlerAsync(Office.EventType.ItemChanged, herlaad);
+  // Meerdere mails geselecteerd (Ctrl+klik) → opnieuw analyseren
+  if (Office.EventType.SelectedItemsChanged) {
+    Office.context.mailbox.addHandlerAsync(Office.EventType.SelectedItemsChanged, herlaad);
+  }
 
   $("inhoud").hidden = false;
   await laadMail();
@@ -152,21 +159,27 @@ function leesSubmap(el) {
   return sel.value;
 }
 
-// ---------- Mail analyseren ----------
+// ---------- Mail(s) analyseren ----------
 
-async function laadMail() {
-  const mijnLading = ++laadTeller;
-  toonFormulier();
-  $("resultaat").innerHTML = "";
-  $("items").innerHTML = "";
-  const item = Office.context.mailbox.item;
-  if (!item) { status("Selecteer een e-mail."); return; }
+const MAX_MAILS = 10;
 
-  status("E-mail lezen…");
-  const restId = Office.context.mailbox.convertToRestId(item.itemId, Office.MailboxEnums.RestVersion.v2_0);
+// Welke mails zijn geselecteerd? Meerdere (Ctrl+klik) als Outlook dat ondersteunt, anders de ene open mail.
+async function geselecteerdeMails() {
+  const mb = Office.context.mailbox;
+  if (Office.context.requirements.isSetSupported("Mailbox", "1.13") && mb.getSelectedItemsAsync) {
+    const lijst = await new Promise((ok) => mb.getSelectedItemsAsync((r) => ok(r.status === "succeeded" ? r.value : null)));
+    if (lijst && lijst.length) {
+      return lijst
+        .filter((i) => !i.itemType || i.itemType === "message" || i.itemType === Office.MailboxEnums.ItemType.Message)
+        .map((i) => i.itemId);
+    }
+  }
+  return mb.item ? [mb.item.itemId] : [];
+}
+
+async function analyseerMail(ewsId) {
+  const restId = Office.context.mailbox.convertToRestId(ewsId, Office.MailboxEnums.RestVersion.v2_0);
   const { mail, bijlagen } = await g.haalMail(restId);
-
-  status(`Bijlagen analyseren (${bijlagen.length})…`);
   const bruikbaar = bijlagen.filter((b) => b["@odata.type"] !== "#microsoft.graph.referenceAttachment");
   const geanalyseerd = await Promise.all(bruikbaar.map(async (b) => {
     const isItem = b["@odata.type"] === "#microsoft.graph.itemAttachment";
@@ -180,28 +193,106 @@ async function laadMail() {
     }
     return res;
   }));
-  if (mijnLading !== laadTeller) return; // intussen andere mail geselecteerd
-
   const afzenderEmail = mail.from?.emailAddress?.address || "";
-  const afzender = [mail.from?.emailAddress?.name, afzenderEmail && `<${afzenderEmail}>`].filter(Boolean).join(" ");
   const voorstel = stelMetadataVoor(
     { onderwerp: mail.subject, inhoud: mail.body?.content || "", afzenderEmail },
-    geanalyseerd,
-    config,
-    bekendeCodes
+    geanalyseerd, config, bekendeCodes
   );
+  const bestemming = stelBestemmingVoor(voorstel.mail.projectnummer, teams, [
+    [mail.subject, ...geanalyseerd.map((b) => b.naam)],
+    [zonderGeschiedenis(mail.body?.content || "")],
+  ], config);
+  return { restId, mail, geanalyseerd, voorstel, bestemming, afzenderEmail };
+}
 
+async function laadMail() {
+  const mijnLading = ++laadTeller;
+  toonFormulier();
+  $("resultaat").innerHTML = "";
+  $("items").innerHTML = "";
+  huidig = null;
+
+  let ids = await geselecteerdeMails();
+  if (!ids.length) { status("Selecteer een e-mail."); return; }
+  const teVeel = ids.length > MAX_MAILS;
+  ids = ids.slice(0, MAX_MAILS);
+
+  status(ids.length > 1 ? `${ids.length} e-mails lezen en analyseren…` : "E-mail lezen en bijlagen analyseren…");
+  const analyses = [];
+  for (const [n, id] of ids.entries()) {
+    if (ids.length > 1) status(`E-mail ${n + 1}/${ids.length} analyseren…`);
+    analyses.push(await analyseerMail(id));
+    if (mijnLading !== laadTeller) return; // intussen andere selectie
+  }
+
+  huidig = { items: [], groepen: [] };
+  for (const [n, a] of analyses.entries()) toonMailGroep(a, n, analyses.length);
+
+  // Bestemming: het voorstel dat het vaakst voorkomt (bij één mail: dat van die mail)
+  const tel = new Map();
+  for (const a of analyses) {
+    if (!a.bestemming) continue;
+    const k = a.bestemming.teamId + "|" + (a.bestemming.kanaalId || "");
+    tel.set(k, { b: a.bestemming, n: (tel.get(k)?.n || 0) + 1 });
+  }
+  const best = [...tel.values()].sort((x, y) => y.n - x.n)[0]?.b;
+  const eerste = analyses[0];
+
+  if (best) {
+    await kiesTeam(best.teamId, best.kanaalId);
+    const verschillend = tel.size > 1 ? " · let op: niet alle mails wijzen naar hetzelfde team" : "";
+    $("bestemmingReden").textContent = "Voorgesteld: " + best.reden + verschillend;
+    // Team op naam gevonden maar geen projectnummer: nummer uit team-/kanaalnaam overnemen
+    const team = teams.find((t) => t.id === best.teamId);
+    const kanaal = (team?.kanalen || []).find((k) => k.id === best.kanaalId);
+    const code = zoekProjectnummers(kanaal?.displayName || team?.displayName || "", config)[0];
+    if (code) {
+      for (const it of huidig.items) {
+        const veld = it.el.querySelector(".projectnummer");
+        if (!veld.value) veld.value = code;
+      }
+    }
+  } else {
+    await kiesTeam("", null);
+    $("bestemmingReden").textContent = eerste.voorstel.mail.projectnummer
+      ? `Geen team gevonden voor ${eerste.voorstel.mail.projectnummer} — kies zelf.`
+      : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
+  }
+  const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
+    ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
+  const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
+  status((analyses.length > 1 ? `${analyses.length} e-mails klaar om op te slaan.` : "Klaar om op te slaan.") +
+    " Controleer de voorstellen." + oa + meer, teVeel);
+}
+
+function toonMailGroep(a, n, totaal) {
+  const { restId, mail, geanalyseerd, voorstel, afzenderEmail } = a;
+  const afzender = [mail.from?.emailAddress?.name, afzenderEmail && `<${afzenderEmail}>`].filter(Boolean).join(" ");
   const datum = lokaleDatum(mail.receivedDateTime);
   const gemeen = { afzender, ontvangen: datum ? datum + "T12:00:00Z" : null };
 
-  huidig = { restId, items: [] };
-  huidig.items.push(maakItem({
-    soort: "mail",
+  // Bij meerdere mails: elke mail in een eigen, inklapbaar blok
+  let doel = $("items");
+  if (totaal > 1) {
+    const blok = document.createElement("details");
+    blok.className = "mailgroep";
+    blok.open = true;
+    blok.innerHTML = `<summary><span class="nr">${n + 1}</span> ${esc(mail.subject || "(geen onderwerp)")}` +
+      `<span class="reden"> — ${esc(mail.from?.emailAddress?.name || afzenderEmail)}, ${esc(datum)}</span></summary>`;
+    $("items").appendChild(blok);
+    doel = blok;
+  }
+
+  const groep = { restId, mailItem: null, bijlagen: [] };
+  huidig.groepen.push(groep);
+
+  groep.mailItem = maakItem({
+    soort: "mail", restId, groep,
     naam: veiligeBestandsnaam(`${datum} ${mail.subject || "(geen onderwerp)"}`) + ".eml",
-    aan: true,
-    voorstel: voorstel.mail,
-    gemeen,
-  }));
+    aan: true, voorstel: voorstel.mail, gemeen, doel,
+  });
+  huidig.items.push(groep.mailItem);
+
   // Afbeeldingen uit handtekeningen (logo's, sociale media-iconen) apart en dichtgeklapt
   let beeldenGroep = null;
   geanalyseerd.forEach((b, i) => {
@@ -211,54 +302,25 @@ async function laadMail() {
       beeldenGroep.className = "beelden";
       beeldenGroep.innerHTML = "<summary></summary>";
     }
-    huidig.items.push(maakItem({
-      soort: "bijlage",
-      bron: b,
+    const it = maakItem({
+      soort: "bijlage", bron: b, restId, groep,
       naam: veiligeBestandsnaam(b.naam),
       aan: !handtekeningBeeld,
       voorstel: voorstel.bijlagen[i],
       gemeen,
-      doel: handtekeningBeeld ? beeldenGroep : null,
-    }));
+      doel: handtekeningBeeld ? beeldenGroep : doel,
+    });
+    groep.bijlagen.push(it);
+    huidig.items.push(it);
   });
   if (beeldenGroep) {
     beeldenGroep.querySelector("summary").textContent =
       `Afbeeldingen uit handtekening (${beeldenGroep.querySelectorAll(".item").length}) — niet opgeslagen`;
-    $("items").appendChild(beeldenGroep);
+    doel.appendChild(beeldenGroep);
   }
-
-  // Bestemming voorstellen
-  const best = stelBestemmingVoor(voorstel.mail.projectnummer, teams, [
-    [mail.subject, ...geanalyseerd.map((b) => b.naam)],
-    [zonderGeschiedenis(mail.body?.content || "")],
-  ], config);
-  if (best) {
-    await kiesTeam(best.teamId, best.kanaalId);
-    $("bestemmingReden").textContent = "Voorgesteld: " + best.reden;
-    // Team gevonden op naam maar geen projectnummer in de mail: neem het nummer uit de team-/kanaalnaam over
-    if (!voorstel.mail.projectnummer) {
-      const team = teams.find((t) => t.id === best.teamId);
-      const kanaal = (team?.kanalen || []).find((k) => k.id === best.kanaalId);
-      const code = zoekProjectnummers(kanaal?.displayName || team?.displayName || "", config)[0];
-      if (code) {
-        for (const it of huidig.items) {
-          const veld = it.el.querySelector(".projectnummer");
-          if (!veld.value) veld.value = code;
-        }
-      }
-    }
-  } else {
-    // Geen herkenning: niets vooraf kiezen, om verkeerd opslaan te vermijden
-    await kiesTeam("", null);
-    $("bestemmingReden").textContent = voorstel.mail.projectnummer
-      ? `Geen team gevonden voor ${voorstel.mail.projectnummer} — kies zelf.`
-      : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
-  }
-  const extra = voorstel.mail.onderaannemerReden ? ` · onderaannemer herkend (${voorstel.mail.onderaannemerReden})` : "";
-  status(`Klaar om op te slaan. Controleer de voorstellen.${extra}`);
 }
 
-function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel }) {
+function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groep }) {
   const el = $("itemSjabloon").content.firstElementChild.cloneNode(true);
   const types = [...(voorstel.documenttype || [])];
   const q = (s) => el.querySelector(s);
@@ -278,6 +340,13 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel }) {
     const nieuw = q(".submapKeuze").value === NIEUW;
     q(".nieuweMap").hidden = !nieuw;
     if (nieuw) q(".nieuweMap").focus();
+    if (soort === "bijlage") item.mapHandmatig = true; // zelf gekozen: niet meer overschrijven
+    else if (!nieuw) geefSubmapDoor(groep);
+  });
+  // Nieuwe mapnaam bij de mail: ook doorgeven aan de bijlagen
+  q(".nieuweMap").addEventListener("input", () => {
+    if (soort === "bijlage") item.mapHandmatig = true;
+    else geefSubmapDoor(groep);
   });
   q(".reden").textContent =
     (voorstel.redenen?.length ? "Herkend: " + voorstel.redenen.join(" · ") : "") +
@@ -307,20 +376,31 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel }) {
   q(".nieuwType").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); voegTypeToe(); } });
   tekenChips();
 
-  const item = { soort, bron, el, types, gemeen };
+  const item = { soort, bron, el, types, gemeen, restId, groep, mapHandmatig: false };
   if (soort === "mail") {
     q(".kopieer").remove();
   } else {
     q(".kopieer").addEventListener("click", () => {
-      const m = huidig.items[0];
+      const m = groep.mailItem;
       types.splice(0, types.length, ...m.types.filter((t) => t !== config.mailCategorie));
       q(".projectnummer").value = m.el.querySelector(".projectnummer").value;
       q(".onderaannemer").value = m.el.querySelector(".onderaannemer").value;
+      vulSubmapKeuze(el, leesSubmap(m.el));
+      item.mapHandmatig = false;
       tekenChips();
     });
   }
   (doel || $("items")).appendChild(el);
   return item;
+}
+
+// Submap van de mail overnemen in de bijlagen van dezelfde mail (behalve die je zelf aanpaste)
+function geefSubmapDoor(groep) {
+  if (!groep?.mailItem) return;
+  const waarde = leesSubmap(groep.mailItem.el);
+  for (const b of groep.bijlagen) {
+    if (!b.mapHandmatig) vulSubmapKeuze(b.el, waarde);
+  }
 }
 
 // ---------- Opslaan ----------
@@ -347,8 +427,8 @@ async function opslaan() {
       status(`Opslaan ${n + 1}/${gekozen.length}: ${naam}`);
       try {
         const buffer = item.soort === "mail"
-          ? await g.haalMailMime(huidig.restId)
-          : item.bron.buffer || await g.haalBijlage(huidig.restId, item.bron.id);
+          ? await g.haalMailMime(item.restId)
+          : item.bron.buffer || await g.haalBijlage(item.restId, item.bron.id);
         const mapId = await g.zorgVoorMap(map.driveId, map.itemId, leesSubmap(item.el));
         const bestand = await g.upload(map.driveId, mapId, naam, buffer);
         try {
