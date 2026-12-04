@@ -47,6 +47,10 @@ button { font: inherit; cursor: pointer; }
 .beelden .item { margin-top: 6px; }
 
 .nieuweMap { margin-top: 4px; }
+.mailgroep { border-left: 3px solid var(--accent); padding-left: 8px; margin-bottom: 14px; }
+.mailgroep > summary { cursor: pointer; font-weight: 600; padding: 4px 0 8px; list-style-position: outside; }
+.mailgroep .nr { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px;
+  background: var(--accent); color: #fff; font-size: 11px; text-align: center; margin-right: 4px; }
 .klaar { text-align: center; padding: 24px 6px; }
 .klaar .vinkje { width: 48px; height: 48px; line-height: 48px; margin: 0 auto 10px; border-radius: 50%;
   background: #e3f3ea; color: var(--ok); font-size: 26px; font-weight: 700; }
