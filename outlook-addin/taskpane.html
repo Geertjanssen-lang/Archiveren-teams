@@ -23,6 +23,16 @@
   </header>
 
   <main id="inhoud" hidden>
+    <!-- Na opslaan: dit scherm in plaats van het formulier -->
+    <section id="klaar" class="klaar" hidden>
+      <div class="vinkje">✓</div>
+      <h2 id="klaarTitel">Opgeslagen</h2>
+      <div id="klaarBestemming" class="reden"></div>
+      <div id="klaarLijst"></div>
+      <p class="reden">Selecteer een andere mail om verder te archiveren.</p>
+    </section>
+
+    <div id="formulier">
     <section class="blok">
       <h2>Bestemming</h2>
       <label>Team
@@ -46,6 +56,7 @@
       <button id="opslaan" class="primair">Opslaan in Teams</button>
     </div>
     <div id="resultaat"></div>
+    </div>
   </main>
 
   <template id="itemSjabloon">
@@ -63,7 +74,10 @@
         </div>
         <label class="veld"><span class="lbl">Projectnummer</span><input type="text" class="projectnummer" /></label>
         <label class="veld"><span class="lbl">Onderaannemer</span><input type="text" class="onderaannemer" list="lijstOnderaannemers" /></label>
-        <label class="veld"><span class="lbl">Submap</span><input type="text" class="submap" placeholder="(rechtstreeks in kanaalmap)" /></label>
+        <label class="veld"><span class="lbl">Submap</span>
+          <select class="submapKeuze"></select>
+          <input type="text" class="submap nieuweMap" placeholder="Naam nieuwe map (bv. Offertes of Offertes/2026)" hidden />
+        </label>
         <label class="veld"><span class="lbl">Opmerking</span><input type="text" class="opmerking" /></label>
         <div class="reden"></div>
         <button type="button" class="kopieer link">Metadata van mail overnemen</button>

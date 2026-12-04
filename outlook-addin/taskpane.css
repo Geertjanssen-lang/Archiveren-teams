@@ -46,6 +46,14 @@ button { font: inherit; cursor: pointer; }
 .beelden summary { cursor: pointer; color: var(--zacht); font-size: 12px; padding: 4px 0; }
 .beelden .item { margin-top: 6px; }
 
+.nieuweMap { margin-top: 4px; }
+.klaar { text-align: center; padding: 24px 6px; }
+.klaar .vinkje { width: 48px; height: 48px; line-height: 48px; margin: 0 auto 10px; border-radius: 50%;
+  background: #e3f3ea; color: var(--ok); font-size: 26px; font-weight: 700; }
+.klaar h2 { font-size: 16px; text-transform: none; letter-spacing: 0; color: var(--tekst); margin-bottom: 4px; }
+.klaar ul { text-align: left; padding-left: 18px; margin: 14px 0; }
+.klaar li { margin-bottom: 4px; word-break: break-word; }
+
 #resultaat ul { padding-left: 18px; }
 #resultaat .ok { color: var(--ok); }
 #resultaat .fout { color: var(--fout); }
