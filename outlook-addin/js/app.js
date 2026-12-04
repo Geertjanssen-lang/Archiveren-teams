@@ -1,4 +1,4 @@
-export const VERSIE = "1.4";
+export const VERSIE = "1.4.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -167,7 +167,14 @@ const MAX_MAILS = 10;
 async function geselecteerdeMails() {
   const mb = Office.context.mailbox;
   if (Office.context.requirements.isSetSupported("Mailbox", "1.13") && mb.getSelectedItemsAsync) {
-    const lijst = await new Promise((ok) => mb.getSelectedItemsAsync((r) => ok(r.status === "succeeded" ? r.value : null)));
+    // Vereist de toestemming "ReadWriteMailbox" in de manifest; ontbreekt die (of nog niet doorgekomen),
+    // dan gewoon verder met de ene geopende mail.
+    let lijst = null;
+    try {
+      lijst = await new Promise((ok) => mb.getSelectedItemsAsync((r) => ok(r.status === "succeeded" ? r.value : null)));
+    } catch (e) {
+      console.warn("Meervoudige selectie niet beschikbaar:", e.message);
+    }
     if (lijst && lijst.length) {
       return lijst
         .filter((i) => !i.itemType || i.itemType === "message" || i.itemType === Office.MailboxEnums.ItemType.Message)
