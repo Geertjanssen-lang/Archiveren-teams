@@ -343,3 +343,53 @@ export async function zetMetadata(driveId, itemId, kolomNamen, meta) {
   if (!Object.keys(velden).length) return;
   await verzoek(`/drives/${driveId}/items/${itemId}/listItem/fields`, { method: "PATCH", body: velden });
 }
+
+// ---------- Zoeken in het archief (Microsoft Search) ----------
+// De metadatakolommen zijn in het SharePoint-zoekschema gekoppeld aan vaste zoekvelden.
+// Welke velden dat zijn, staat in config.json onder "zoekvelden".
+
+const siteCache = new Map();
+
+/** Webadres van de SharePoint-site achter een team. */
+export async function siteVanTeam(teamId) {
+  if (!siteCache.has(teamId)) {
+    const s = await verzoek(`/groups/${teamId}/sites/root?$select=webUrl`);
+    siteCache.set(teamId, s.webUrl);
+  }
+  return siteCache.get(teamId);
+}
+
+/**
+ * Zoekt bestanden met een KQL-zoekvraag. Geeft {hits: [...], meer: bool}.
+ * Elke hit: {naam, pad, siteUrl, siteNaam, gewijzigd, velden: {kleine letters → waarde}}
+ */
+export async function zoekBestanden(kql, extraVelden = [], { van = 0, aantal = 200 } = {}) {
+  const body = {
+    requests: [{
+      entityTypes: ["driveItem"],
+      query: { queryString: kql },
+      from: van,
+      size: aantal,
+      fields: ["Filename", "Path", "SPWebUrl", "SiteTitle", "LastModifiedTime", "FileExtension", ...extraVelden],
+      trimDuplicates: false,
+    }],
+  };
+  const r = await verzoek("/search/query", { method: "POST", body });
+  const container = r.value?.[0]?.hitsContainers?.[0] || {};
+  const hits = (container.hits || []).map((h) => {
+    const res = h.resource || {};
+    const ruw = res.listItem?.fields || res.fields || {};
+    const velden = {};
+    for (const [k, v] of Object.entries(ruw)) velden[k.toLowerCase()] = v;
+    return {
+      naam: velden.filename || res.name || "",
+      pad: velden.path || res.webUrl || "",
+      webUrl: res.webUrl || velden.path || "",
+      siteUrl: velden.spweburl || "",
+      siteNaam: velden.sitetitle || "",
+      gewijzigd: velden.lastmodifiedtime || res.lastModifiedDateTime || "",
+      velden,
+    };
+  });
+  return { hits, meer: !!container.moreResultsAvailable, totaal: container.total || hits.length };
+}

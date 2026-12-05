@@ -6,14 +6,12 @@ import * as g from "./graph.js";
 import { normaliseer } from "./classify.js";
 
 const $ = (id) => document.getElementById(id);
-const PAGINA = new URL("zoeken.html", location.href).href.split("?")[0];
+const PAGINA = new URL("zoeken.html", location.href).href.split("?")[0]; // adres zonder parameters
 const MAX_TONEN = 300;
 
 let config;
 let teams = [];
-const cache = new Map(); // teamId -> {bestanden, heeftMetadata}
 let zoekTeller = 0;
-let zoekBezig = false;
 
 function status(tekst, fout = false) {
   $("status").textContent = tekst;
@@ -57,10 +55,8 @@ async function start() {
   config = await (await fetch("config.json", { cache: "no-store" })).json();
 
   status("Aanmelden…");
-  await g.initAuth(config.clientId, config.tenantId, teamsContext?.user?.userPrincipalName, {
-    redirectUri: PAGINA,
-    interactie: teamsContext ? "popup" : "redirect",
-  });
+  // In Teams: aanmelden via Teams zelf. In een gewone browser: Microsoft-aanmelding (blijft onthouden).
+  await g.initAuth(config.clientId, config.tenantId, teamsContext?.user?.userPrincipalName, { inOutlook: !!teamsContext });
 
   status("Teams ophalen…");
   teams = (await g.mijnTeams()).sort((a, b) => a.displayName.localeCompare(b.displayName, "nl"));
@@ -81,17 +77,16 @@ async function start() {
     $("fSubmap").value = "";
     zoek().catch(toonFout);
   });
-  $("vernieuwen").addEventListener("click", () => { cache.clear(); zoek().catch(toonFout); });
   // Na het laden filtert elke wijziging meteen (zonder opnieuw op te halen)
   for (const id of ["fType", "fSubmap", "fTeam", "fVan", "fTot"]) $(id).addEventListener("change", () => zoek().catch(toonFout));
   for (const id of ["fTekst", "fProject", "fOA"]) {
-    $(id).addEventListener("input", () => { clearTimeout(wacht); wacht = setTimeout(() => zoek(true).catch(toonFout), 350); });
+    $(id).addEventListener("input", () => { clearTimeout(wacht); wacht = setTimeout(() => zoek().catch(toonFout), 400); });
   }
 
   $("inhoud").hidden = false;
   const iets = ["fTekst", "fProject", "fOA"].some((id) => $(id).value) || $("fTeam").value;
   if (iets) await zoek();
-  else status("Vul een of meer filters in en klik op Zoeken. Met \"Alle teams\" duurt de eerste zoekopdracht wat langer.");
+  else status("Vul een of meer filters in. De resultaten verschijnen terwijl je typt.");
 }
 
 function vulKeuzelijsten() {
@@ -107,119 +102,137 @@ function vulKeuzelijsten() {
 }
 
 // ---------- Zoeken ----------
+// Via de zoekindex van Microsoft 365: één vraag voor alle teams, antwoord meestal binnen een seconde.
 
-/** Welke teams moeten doorzocht worden? */
-function teZoekenTeams() {
-  if ($("fTeam").value) return teams.filter((t) => t.id === $("fTeam").value);
-  // Projectnummer ingevuld en er is een team met dat nummer in de naam: enkel dat team
-  const code = $("fProject").value.trim().toUpperCase();
-  if (code.length >= 4) {
-    const passend = teams.filter((t) => t.displayName.toUpperCase().includes(code));
-    const aanbesteding = (config.aanbestedingsTeams || []).map((n) => n.toLowerCase());
-    const aanb = teams.filter((t) => aanbesteding.includes(t.displayName.toLowerCase()));
-    if (passend.length) return [...passend, ...aanb.filter((t) => !passend.includes(t))];
-  }
-  return teams;
+const MAX_OPHALEN = 600;
+
+function zoekveld(naam) {
+  return (config.zoekvelden || {})[naam] || "";
 }
 
-async function laadTeam(team) {
-  if (cache.has(team.id)) return cache.get(team.id);
-  try {
-    const bib = await g.teamBibliotheek(team.id);
-    const r = await g.bestandenMetMetadata(bib);
-    cache.set(team.id, r);
-  } catch (e) {
-    console.warn("Team niet doorzocht:", team.displayName, e);
-    cache.set(team.id, { bestanden: [], heeftMetadata: false, fout: e.message });
-  }
-  return cache.get(team.id);
+// Tekst veilig in een KQL-vraag zetten
+function kqlTekst(s) {
+  return '"' + String(s).replace(/"/g, " ").trim() + '"';
 }
 
-async function zoek(enkelUitCache = false) {
-  const doel = teZoekenTeams();
-  const ontbrekend = doel.filter((t) => !cache.has(t.id));
-
-  if (ontbrekend.length && enkelUitCache) {
-    // Tijdens het typen niet alles ophalen; dat gebeurt bij Enter of de knop Zoeken.
-    // (Geen teller ophogen: een lopende zoekopdracht mag gewoon afwerken.)
-    if (!zoekBezig) status(`Druk op Enter of Zoeken om ${ontbrekend.length} team(s) te doorzoeken.`);
-    return;
+// Eén zoekterm; met voorvoegsel vindt "dakwerk" ook "dakwerken"
+function term(w, voorvoegsel = true) {
+  const s = String(w).trim();
+  if (/^[\p{L}\p{N}_][\p{L}\p{N}_.-]*$/u.test(s) && !/^(AND|OR|NOT|NEAR|ONEAR|XRANK|WORDS)$/i.test(s)) {
+    return voorvoegsel ? s + "*" : s;
   }
-  const mijnZoek = ++zoekTeller;
-  zoekBezig = true;
-  try {
-    await voerZoekUit(mijnZoek, doel, ontbrekend);
-  } finally {
-    if (mijnZoek === zoekTeller) zoekBezig = false;
-  }
+  return kqlTekst(s);
 }
 
-async function voerZoekUit(mijnZoek, doel, ontbrekend) {
+async function bouwVraag(f) {
+  const delen = ["IsDocument:1"];
+  if (config.zoekBereik) delen.push(`Path:${kqlTekst(config.zoekBereik)}`);
+  if ($("fTeam").value) delen.push(`Path:${kqlTekst(await g.siteVanTeam($("fTeam").value))}`);
+  for (const w of f.woorden) delen.push(term(w));
+  if (f.project) {
+    const v = zoekveld("projectnummer");
+    delen.push(v ? `(${v}:${term(f.project)} OR ${term(f.project, false)})` : term(f.project, false));
+  }
+  if (f.type) {
+    const v = zoekveld("documenttype");
+    delen.push(v ? `${v}:${kqlTekst(f.type)}` : kqlTekst(f.type));
+  }
+  if (f.oa) {
+    const v = zoekveld("onderaannemer");
+    const oa = f.oa.split(/\s+/)[0]; // eerste woord van de naam, als voorvoegsel
+    delen.push(v ? `(${v}:${term(oa)} OR ${kqlTekst(f.oa)})` : kqlTekst(f.oa));
+  }
+  return delen.join(" AND ");
+}
 
-  // Gelijktijdig ophalen, maar niet meer dan 4 teams tegelijk
-  let klaar = doel.length - ontbrekend.length;
-  const rij = [...ontbrekend];
-  const werker = async () => {
-    while (rij.length) {
-      const t = rij.shift();
-      if (mijnZoek === zoekTeller) status(`Bestanden ophalen… team ${klaar + 1} van ${doel.length}: ${t.displayName}`);
-      await laadTeam(t);
-      klaar++;
-    }
+function leesVeld(hit, naam) {
+  const v = zoekveld(naam);
+  return v ? hit.velden[v.toLowerCase()] : undefined;
+}
+
+function alsLijst(w) {
+  if (!w) return [];
+  if (Array.isArray(w)) return w.map(String).filter(Boolean);
+  return String(w).split(/;#|;|\n/).map((x) => x.trim()).filter(Boolean);
+}
+
+/** Zoekresultaat omzetten naar wat de lijst toont. */
+function naarBestand(h) {
+  let pad = h.pad;
+  try { pad = decodeURI(pad); } catch {}
+  let site = h.siteUrl;
+  try { site = decodeURI(site); } catch {}
+  const rest = site && pad.toLowerCase().startsWith(site.toLowerCase()) ? pad.slice(site.length) : pad;
+  const delen = rest.split("/").filter(Boolean);
+  delen.shift(); // naam van de documentbibliotheek
+  delen.pop();   // bestandsnaam
+  const ontvangen = leesVeld(h, "ontvangen");
+  const ext = (h.naam.split(".").pop() || "").toLowerCase();
+  return {
+    naam: h.naam,
+    map: delen.join("/"),
+    team: { displayName: h.siteNaam || (delen.length ? "" : site) },
+    webUrl: OFFICE[ext] ? h.pad + (h.pad.includes("?") ? "&" : "?") + "web=1" : h.webUrl,
+    bestandUrl: h.pad,
+    gewijzigd: h.gewijzigd || "",
+    ontvangen: ontvangen ? String(Array.isArray(ontvangen) ? ontvangen[0] : ontvangen) : "",
+    documenttype: alsLijst(leesVeld(h, "documenttype")),
+    projectnummer: alsLijst(leesVeld(h, "projectnummer"))[0] || "",
+    onderaannemer: alsLijst(leesVeld(h, "onderaannemer"))[0] || "",
+    afzender: alsLijst(leesVeld(h, "afzender"))[0] || "",
+    opmerking: alsLijst(leesVeld(h, "opmerking"))[0] || "",
   };
-  await Promise.all(Array.from({ length: Math.min(4, rij.length) }, werker));
-  if (mijnZoek !== zoekTeller) return; // intussen een nieuwe zoekopdracht
+}
 
+async function zoek() {
+  const mijnZoek = ++zoekTeller;
   const f = {
-    tekst: normaliseer($("fTekst").value).trim(),
+    woorden: $("fTekst").value.trim().split(/\s+/).filter(Boolean),
     project: $("fProject").value.trim().toUpperCase(),
-    type: normaliseer($("fType").value).trim(),
+    type: $("fType").value.trim(),
     submap: normaliseer($("fSubmap").value).trim(),
-    oa: normaliseer($("fOA").value).trim(),
+    oa: $("fOA").value.trim(),
     van: $("fVan").value,
     tot: $("fTot").value,
   };
-
-  const treffers = [];
-  let zonderMetadata = 0;
-  for (const t of doel) {
-    const r = cache.get(t.id);
-    if (!r) continue;
-    if (!r.heeftMetadata) zonderMetadata++;
-    for (const b of r.bestanden) if (past(b, f)) treffers.push({ ...b, team: t });
+  if (!f.woorden.length && !f.project && !f.type && !f.oa && !f.submap && !$("fTeam").value && !f.van && !f.tot) {
+    $("resultaten").innerHTML = "";
+    $("aantal").textContent = "";
+    status("Vul een of meer filters in.");
+    return;
   }
-  treffers.sort((a, b) => datumVan(b).localeCompare(datumVan(a)));
 
+  status("Zoeken…");
+  const kql = await bouwVraag(f);
+  const extra = Object.values(config.zoekvelden || {}).filter(Boolean);
+  const gevonden = [];
+  let meer = true;
+  while (meer && gevonden.length < MAX_OPHALEN) {
+    const r = await g.zoekBestanden(kql, extra, { van: gevonden.length, aantal: 200 });
+    if (mijnZoek !== zoekTeller) return; // intussen een nieuwe zoekopdracht
+    gevonden.push(...r.hits);
+    meer = r.meer && r.hits.length > 0;
+  }
+
+  const treffers = gevonden.map(naarBestand).filter((b) => past(b, f));
+  treffers.sort((a, b) => datumVan(b).localeCompare(datumVan(a)));
   toonResultaten(treffers);
-  const fouten = doel.filter((t) => cache.get(t.id)?.fout).length;
-  status(
-    `${doel.length} team(s) doorzocht.` +
-    (zonderMetadata ? ` ${zonderMetadata} team(s) hebben nog geen metadatakolommen (daar wordt enkel op naam en map gezocht).` : "") +
-    (fouten ? ` ${fouten} team(s) konden niet gelezen worden.` : ""),
-    fouten > 0
-  );
+  status(meer ? `Er zijn meer dan ${MAX_OPHALEN} treffers; verfijn je zoekopdracht.` : "");
 }
 
 function datumVan(b) {
   return (b.ontvangen || b.gewijzigd || "").slice(0, 10);
 }
 
+// Filters die de zoekindex niet zelf kan doen: submap (deel van het pad) en datum
 function past(b, f) {
-  if (f.project && !(b.projectnummer || "").toUpperCase().includes(f.project) && !(b.naam || "").toUpperCase().includes(f.project)) return false;
-  if (f.type && !b.documenttype.some((t) => normaliseer(t).trim() === f.type)) return false;
   if (f.submap) {
-    const delen = normaliseer(b.map).split("/").map((s) => s.trim());
-    if (!delen.includes(f.submap) && !normaliseer(b.map).includes(f.submap)) return false;
+    const pad = normaliseer(b.map);
+    if (!pad.split("/").map((s) => s.trim()).includes(f.submap) && !pad.includes(f.submap)) return false;
   }
-  if (f.oa && !normaliseer(b.onderaannemer).includes(f.oa)) return false;
   const d = datumVan(b);
   if (f.van && (!d || d < f.van)) return false;
   if (f.tot && (!d || d > f.tot)) return false;
-  if (f.tekst) {
-    const hooi = normaliseer([b.naam, b.opmerking, b.afzender, b.projectnummer, b.onderaannemer, b.map, b.documenttype.join(" ")].join(" "));
-    // alle woorden moeten voorkomen, in eender welke volgorde
-    if (!f.tekst.split(" ").every((w) => hooi.includes(w))) return false;
-  }
   return true;
 }
 
