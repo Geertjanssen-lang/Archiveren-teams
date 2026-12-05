@@ -47,6 +47,10 @@ button { font: inherit; cursor: pointer; }
 .beelden .item { margin-top: 6px; }
 
 .nieuweMap { margin-top: 4px; }
+.schakelaar { display: flex; border: 1px solid var(--accent); border-radius: 5px; overflow: hidden; margin-bottom: 10px; }
+.schakelaar button { flex: 1; border: 0; background: #fff; color: var(--accent); padding: 6px 0; font-weight: 600; }
+.schakelaar button + button { border-left: 1px solid var(--accent); }
+.schakelaar button.actief { background: var(--accent); color: #fff; }
 .mailgroep { border-left: 3px solid var(--accent); padding-left: 8px; margin-bottom: 14px; }
 .mailgroep > summary { cursor: pointer; font-weight: 600; padding: 4px 0 8px; list-style-position: outside; }
 .mailgroep .nr { display: inline-block; min-width: 18px; height: 18px; line-height: 18px; border-radius: 9px;
@@ -61,6 +65,3 @@ button { font: inherit; cursor: pointer; }
 #resultaat ul { padding-left: 18px; }
 #resultaat .ok { color: var(--ok); }
 #resultaat .fout { color: var(--fout); }
-
-.kop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
-.submapReden { font-style: italic; }
