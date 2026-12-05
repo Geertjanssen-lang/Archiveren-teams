@@ -14,42 +14,19 @@ export const GRAPH_SCOPES = [
 
 let pca;
 let loginHint;
-let interactie = "popup";
 
-/**
- * opties (enkel voor de zoekpagina):
- *   redirectUri  adres van de pagina zelf (moet als SPA-omleidings-URI geregistreerd zijn)
- *   interactie   "popup" (Outlook, Teams) of "redirect" (gewone browser)
- */
-export async function initAuth(clientId, tenantId, hint, opties = {}) {
+export async function initAuth(clientId, tenantId, hint) {
   loginHint = hint;
-  interactie = opties.interactie || "popup";
-  const auth = { clientId, authority: `https://login.microsoftonline.com/${tenantId || "organizations"}` };
-  const msalConfig = { auth };
-  if (opties.redirectUri) {
-    auth.redirectUri = opties.redirectUri;
-    auth.supportsNestedAppAuth = true;
-    msalConfig.cache = { cacheLocation: "localStorage" };
-  }
-  // In Outlook/Teams: aanmelden via de host (NAA). In een gewone browser valt MSAL zelf terug op de standaardaanmelding.
-  pca = await msal.createNestablePublicClientApplication(msalConfig);
-  if (interactie === "redirect") {
-    const r = await pca.handleRedirectPromise();
-    if (r?.account) pca.setActiveAccount(r.account);
-  }
+  pca = await msal.createNestablePublicClientApplication({
+    auth: { clientId, authority: `https://login.microsoftonline.com/${tenantId || "organizations"}` },
+  });
 }
 
 async function token(scopes) {
-  const account = pca.getActiveAccount() || pca.getAllAccounts()[0];
   const req = { scopes, loginHint };
-  if (account) req.account = account;
   try {
     return (await pca.acquireTokenSilent(req)).accessToken;
   } catch {
-    if (interactie === "redirect") {
-      await pca.acquireTokenRedirect({ scopes, loginHint }); // pagina gaat naar de aanmelding en komt terug
-      return new Promise(() => {});
-    }
     return (await pca.acquireTokenPopup(req)).accessToken;
   }
 }
@@ -119,6 +96,29 @@ export const kanalen = (teamId) => alles(`/teams/${teamId}/channels?$select=id,d
 export async function kanaalMap(teamId, kanaalId) {
   const f = await verzoek(`/teams/${teamId}/channels/${kanaalId}/filesFolder`);
   return { driveId: f.parentReference.driveId, itemId: f.id, webUrl: f.webUrl };
+}
+
+// ---------- SharePoint-sites (ook zonder team) ----------
+
+const SYSTEEMBIBLIOTHEKEN = /^(site assets|siteactiva|style library|stijlbibliotheek|form templates|formuliersjablonen|preservation hold library|bibliotheek voor bewaarde items|teams wiki data|teams-wikigegevens)$/i;
+
+/** Alle SharePoint-sites waar de gebruiker toegang toe heeft (zonder persoonlijke OneDrives). */
+export async function sharepointSites() {
+  const s = await alles("/sites?search=*&$select=id,displayName,name,webUrl&$top=200");
+  return s
+    .filter((x) => x.webUrl && !/-my\.sharepoint\.com/i.test(x.webUrl) && !/\/personal\//i.test(x.webUrl))
+    .map((x) => ({ id: x.id, displayName: x.displayName || x.name || x.webUrl, webUrl: x.webUrl }));
+}
+
+/** Documentbibliotheken van een site (zonder systeembibliotheken). */
+export async function bibliotheken(siteId) {
+  const d = await alles(`/sites/${siteId}/drives?$select=id,name,driveType,webUrl`);
+  return d.filter((x) => x.driveType === "documentLibrary" && !SYSTEEMBIBLIOTHEKEN.test(x.name));
+}
+
+export async function bibliotheekRoot(driveId) {
+  const r = await verzoek(`/drives/${driveId}/root?$select=id,webUrl`);
+  return { driveId, itemId: r.id, webUrl: r.webUrl };
 }
 
 /** Submappen van een kanaalmap, tot 2 niveaus diep, als paden ("Offertes", "Offertes/2026"). */
@@ -276,78 +276,4 @@ export async function zetMetadata(driveId, itemId, kolomNamen, meta) {
   if (meta.opmerking) velden[n.Opmerking] = meta.opmerking;
   if (!Object.keys(velden).length) return;
   await verzoek(`/drives/${driveId}/items/${itemId}/listItem/fields`, { method: "PATCH", body: velden });
-}
-
-// ---------- Zoeken op metadata ----------
-
-const LOGISCH = ["Documenttype", "Projectnummer", "Onderaannemer", "Afzender", "Ontvangen", "Opmerking"];
-
-/** Standaard-documentbibliotheek van een team (daar staan de mappen van de standaardkanalen). */
-export async function teamBibliotheek(teamId) {
-  const drive = await verzoek(`/groups/${teamId}/drive?$select=id,webUrl`);
-  const lijst = await verzoek(`/drives/${drive.id}/list?$select=id,parentReference`);
-  return { driveId: drive.id, siteId: lijst.parentReference.siteId, lijstId: lijst.id, webUrl: drive.webUrl };
-}
-
-/** Interne kolomnamen van de metadatakolommen (ontbrekende kolommen worden overgeslagen). */
-async function leesKolomnamen(siteId, lijstId) {
-  const bestaand = await alles(`/sites/${siteId}/lists/${lijstId}/columns?$select=name,displayName`);
-  const namen = {};
-  for (const l of LOGISCH) {
-    const k = bestaand.find((c) => c.name === l || c.displayName === l);
-    if (k) namen[l] = k.name;
-  }
-  return namen;
-}
-
-/**
- * Alle bestanden van een bibliotheek met hun metadata.
- * Geeft [{naam, map, webUrl, bestandUrl, gewijzigd, grootte, documenttype[], projectnummer, ...}]
- */
-export async function bestandenMetMetadata(bib, voortgang) {
-  const namen = await leesKolomnamen(bib.siteId, bib.lijstId);
-  const velden = ["FileLeafRef", ...Object.values(namen)].join(",");
-  const basis = `/sites/${bib.siteId}/lists/${bib.lijstId}/items?$top=500&$select=id,webUrl,lastModifiedDateTime,contentType`;
-  let url = `${basis}&$expand=fields($select=${velden}),driveItem($select=id,name,webUrl,file,folder,parentReference,size)`;
-
-  const resultaat = [];
-  let eerste = true;
-  while (url) {
-    let r;
-    try {
-      r = await verzoek(url);
-    } catch (e) {
-      if (!eerste || e.status !== 400) throw e;
-      // Sommige bibliotheken weigeren $select binnen driveItem: zonder opnieuw proberen
-      url = `${basis}&$expand=fields($select=${velden}),driveItem`;
-      eerste = false;
-      continue;
-    }
-    eerste = false;
-    for (const it of r.value || []) {
-      const d = it.driveItem || {};
-      if (d.folder || it.contentType?.name === "Folder" || (!d.file && !d.name && !it.fields?.FileLeafRef)) continue;
-      const f = it.fields || {};
-      let pad = (d.parentReference?.path || "").replace(/^.*?root:\/?/, "");
-      try { pad = decodeURIComponent(pad); } catch {}
-      const types = f[namen.Documenttype];
-      resultaat.push({
-        naam: d.name || f.FileLeafRef || "",
-        map: pad,
-        webUrl: d.webUrl || it.webUrl,
-        bestandUrl: it.webUrl, // rechtstreeks pad, bruikbaar om in de Office-app te openen
-        gewijzigd: it.lastModifiedDateTime || "",
-        grootte: d.size || 0,
-        documenttype: Array.isArray(types) ? types : types ? [types] : [],
-        projectnummer: f[namen.Projectnummer] || "",
-        onderaannemer: f[namen.Onderaannemer] || "",
-        afzender: f[namen.Afzender] || "",
-        ontvangen: f[namen.Ontvangen] || "",
-        opmerking: f[namen.Opmerking] || "",
-      });
-    }
-    voortgang?.(resultaat.length);
-    url = r["@odata.nextLink"];
-  }
-  return { bestanden: resultaat, heeftMetadata: !!namen.Documenttype };
 }

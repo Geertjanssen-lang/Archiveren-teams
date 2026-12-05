@@ -1,9 +1,9 @@
-export const VERSIE = "1.5.0";
+export const VERSIE = "1.5";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
 const g = await import("./graph.js" + V);
-const { stelMetadataVoor, stelBestemmingVoor, stelSubmapVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis } = await import("./classify.js" + V);
+const { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis, zoekOpNaam } = await import("./classify.js" + V);
 const { haalTekst, extensieVan } = await import("./extract.js" + V);
 
 const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
@@ -57,17 +57,17 @@ async function start() {
   ]))];
   $("team").addEventListener("change", () => kiesTeam($("team").value, null).catch(toonFout));
   $("kanaal").addEventListener("change", () => laadMappen().catch(toonFout));
+  $("modusTeams").addEventListener("click", () => zetModus("teams").catch(toonFout));
+  $("modusSp").addEventListener("click", () => zetModus("sharepoint").catch(toonFout));
+  $("site").addEventListener("change", () => kiesSite($("site").value, null).catch(toonFout));
+  $("bibliotheek").addEventListener("change", () => laadMappen().catch(toonFout));
+  let vorigeModus = "teams";
+  try { vorigeModus = localStorage.getItem("teamsArchief.modus") || "teams"; } catch {}
+  if (vorigeModus === "sharepoint") await zetModus("sharepoint", { bewaar: false });
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
   $("lijstOnderaannemers").innerHTML = (config.onderaannemers || []).map((o) => `<option value="${esc(o.naam)}">`).join("");
-
-  // Zoeken in het archief: opent de zoekpagina in een browservenster, met het projectnummer van de mail
-  $("zoeken").addEventListener("click", () => {
-    const project = huidig?.items?.[0]?.el.querySelector(".projectnummer").value.trim() || "";
-    const url = new URL("zoeken.html", location.href).href.split("?")[0] + (project ? "?project=" + encodeURIComponent(project) : "");
-    try { Office.context.ui.openBrowserWindow(url); } catch { window.open(url, "_blank"); }
-  });
 
   // Bij een vastgezet paneel: nieuwe mail geselecteerd → opnieuw analyseren
   // Beide gebeurtenissen kunnen tegelijk komen: even wachten en dan één keer laden
@@ -116,17 +116,83 @@ async function kanaalMapVan(teamId, kanaalId) {
   return kanaalMapCache.get(sleutel);
 }
 
+// ---------- Bestemming: Teams-kanaal of SharePoint-bibliotheek ----------
+
+let modus = "teams";
+let sites = null;
+const bibliotheekCache = new Map();
+const rootCache = new Map();
+
+function keuzeCompleet() {
+  return modus === "teams" ? !!($("team").value && $("kanaal").value) : !!($("site").value && $("bibliotheek").value);
+}
+
+async function bestemmingsMap() {
+  if (modus === "teams") return kanaalMapVan($("team").value, $("kanaal").value);
+  const driveId = $("bibliotheek").value;
+  if (!rootCache.has(driveId)) rootCache.set(driveId, await g.bibliotheekRoot(driveId));
+  return rootCache.get(driveId);
+}
+
+function bestemmingsLabel() {
+  const tekst = (id) => $(id).selectedOptions[0]?.textContent || "";
+  return modus === "teams" ? `${tekst("team")} › ${tekst("kanaal")}` : `SharePoint: ${tekst("site")} › ${tekst("bibliotheek")}`;
+}
+
+async function zetModus(nieuw, { bewaar = true } = {}) {
+  // Uitlegtekst per modus bewaren/terugzetten
+  const reden = $("bestemmingReden");
+  if (modus === "teams" && nieuw === "sharepoint") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
+  if (modus === "sharepoint" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
+  modus = nieuw;
+  $("modusTeams").classList.toggle("actief", modus === "teams");
+  $("modusSp").classList.toggle("actief", modus === "sharepoint");
+  $("teamsKeuze").hidden = modus !== "teams";
+  $("spKeuze").hidden = modus !== "sharepoint";
+  if (bewaar) try { localStorage.setItem("teamsArchief.modus", modus); } catch {}
+  if (modus === "sharepoint" && !sites) await laadSites();
+  await laadMappen();
+}
+
+async function laadSites() {
+  $("site").innerHTML = `<option value="">Sites laden…</option>`;
+  sites = (await g.sharepointSites()).sort((a, b) => a.displayName.localeCompare(b.displayName, "nl"));
+  $("site").innerHTML = `<option value="">— kies een site —</option>` +
+    sites.map((x) => `<option value="${esc(x.id)}">${esc(x.displayName)}</option>`).join("");
+  const vorig = leesVorigeSp();
+  if (vorig && sites.some((x) => x.id === vorig.siteId)) await kiesSite(vorig.siteId, vorig.driveId, { mappen: false });
+}
+
+async function kiesSite(siteId, driveId, { mappen: ookMappen = true } = {}) {
+  $("site").value = siteId || "";
+  if (!siteId) { $("bibliotheek").innerHTML = ""; if (ookMappen) await laadMappen(); return; }
+  $("bibliotheek").innerHTML = `<option value="">Bibliotheken laden…</option>`;
+  if (!bibliotheekCache.has(siteId)) bibliotheekCache.set(siteId, await g.bibliotheken(siteId));
+  const bibs = bibliotheekCache.get(siteId);
+  $("bibliotheek").innerHTML = bibs.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
+  // Standaard: de gekozen of anders de gewone documentenbibliotheek
+  const standaard = bibs.find((b) => b.id === driveId) ||
+    bibs.find((b) => /^(documenten|gedeelde documenten|documents|shared documents)$/i.test(b.name)) || bibs[0];
+  if (standaard) $("bibliotheek").value = standaard.id;
+  if (ookMappen) await laadMappen();
+}
+
+function leesVorigeSp() {
+  try { return JSON.parse(localStorage.getItem("teamsArchief.vorigeSp") || "null"); } catch { return null; }
+}
+function bewaarVorigeSp() {
+  try { localStorage.setItem("teamsArchief.vorigeSp", JSON.stringify({ siteId: $("site").value, driveId: $("bibliotheek").value })); } catch {}
+}
+
 async function laadMappen() {
   const mijn = ++mappenTeller;
-  const teamId = $("team").value;
-  const kanaalId = $("kanaal").value;
   const items = huidig?.items || [];
   const keuzes = new Map(items.map((it) => [it, leesSubmap(it.el)])); // huidige keuze bewaren
   mappen = [];
-  if (teamId && kanaalId) {
+  if (keuzeCompleet()) {
     zetMapLaden(true);
     try {
-      const map = await kanaalMapVan(teamId, kanaalId);
+      const map = await bestemmingsMap();
       const paden = await g.submappen(map.driveId, map.itemId);
       if (mijn !== mappenTeller) return; // intussen ander kanaal gekozen
       mappen = paden;
@@ -272,6 +338,20 @@ async function laadMail() {
       ? `Geen team gevonden voor ${eerste.voorstel.mail.projectnummer} — kies zelf.`
       : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
   }
+  if (modus === "sharepoint" && sites) {
+    const spBest = zoekOpNaam(sites, [
+      [eerste.mail.subject, ...eerste.geanalyseerd.map((b) => b.naam)],
+      [zonderGeschiedenis(eerste.mail.body?.content || "")],
+    ], config);
+    if (spBest) {
+      await kiesSite(spBest.teamId, null);
+      $("bestemmingReden").textContent = "SharePoint-site voorgesteld: " + spBest.reden;
+    } else {
+      $("bestemmingReden").textContent = keuzeCompleet()
+        ? "SharePoint: laatst gebruikte site en bibliotheek."
+        : "Kies een SharePoint-site en bibliotheek.";
+    }
+  }
   const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
     ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
   const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
@@ -346,20 +426,11 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   q(".aan").addEventListener("change", () => el.classList.toggle("uit", !q(".aan").checked));
   q(".projectnummer").value = voorstel.projectnummer || "";
   q(".onderaannemer").value = voorstel.onderaannemer || "";
-  // Submap: voorstel uit de lijst config.submappen (documenttype → submap, volgorde = voorrang).
-  // Volgt de documenttypes automatisch, tot je zelf een map kiest.
-  let mapZelfGekozen = false;
-  const stelMapVoor = () => {
-    if (mapZelfGekozen) return;
-    const voorstelMap = stelSubmapVoor(types, config);
-    q(".submapKeuze").dataset.voorstel = voorstelMap;
-    vulSubmapKeuze(el, voorstelMap);
-    q(".submapReden").textContent = voorstelMap ? "automatisch op basis van documenttype" : "";
-  };
-  stelMapVoor();
+  // Submap: voorstel uit config.submappen; keuzelijst wordt gevuld zodra het kanaal gekend is
+  const voorstelMap = (config.submappen || {})[types.find((t) => t !== config.mailCategorie)] || "";
+  q(".submapKeuze").dataset.voorstel = voorstelMap;
+  vulSubmapKeuze(el, voorstelMap);
   q(".submapKeuze").addEventListener("change", () => {
-    mapZelfGekozen = true;
-    q(".submapReden").textContent = "zelf gekozen";
     const nieuw = q(".submapKeuze").value === NIEUW;
     q(".nieuweMap").hidden = !nieuw;
     if (nieuw) q(".nieuweMap").focus();
@@ -368,7 +439,6 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   });
   // Nieuwe mapnaam bij de mail: ook doorgeven aan de bijlagen
   q(".nieuweMap").addEventListener("input", () => {
-    mapZelfGekozen = true;
     if (soort === "bijlage") item.mapHandmatig = true;
     else geefSubmapDoor(groep);
   });
@@ -377,7 +447,6 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
     (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "");
 
   const tekenChips = () => {
-    stelMapVoor();
     q(".chips").innerHTML = "";
     for (const t of types) {
       const chip = document.createElement("span");
@@ -410,9 +479,9 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
       types.splice(0, types.length, ...m.types.filter((t) => t !== config.mailCategorie));
       q(".projectnummer").value = m.el.querySelector(".projectnummer").value;
       q(".onderaannemer").value = m.el.querySelector(".onderaannemer").value;
+      vulSubmapKeuze(el, leesSubmap(m.el));
       item.mapHandmatig = false;
-      mapZelfGekozen = false;
-      tekenChips(); // submap volgt de overgenomen types
+      tekenChips();
     });
   }
   (doel || $("items")).appendChild(el);
@@ -432,9 +501,10 @@ function geefSubmapDoor(groep) {
 
 async function opslaan() {
   if (!huidig) return;
-  const teamId = $("team").value;
-  const kanaalId = $("kanaal").value;
-  if (!teamId || !kanaalId) { status("Kies eerst een team en kanaal.", true); return; }
+  if (!keuzeCompleet()) {
+    status(modus === "teams" ? "Kies eerst een team en kanaal." : "Kies eerst een SharePoint-site en bibliotheek.", true);
+    return;
+  }
   const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
   if (!gekozen.length) { status("Niets aangevinkt om op te slaan.", true); return; }
 
@@ -442,7 +512,7 @@ async function opslaan() {
   const verslag = [];
   try {
     status("Bestemming voorbereiden…");
-    const map = await kanaalMapVan(teamId, kanaalId);
+    const map = await bestemmingsMap();
     const categorieen = [...new Set([config.mailCategorie, ...Object.keys(config.categorieen)])];
     const kolommen = await g.zorgVoorKolommen(map.driveId, categorieen);
 
@@ -472,7 +542,8 @@ async function opslaan() {
         verslag.push({ ok: false, item, naam, fout: e.message });
       }
     }
-    bewaarVorige(teamId, kanaalId);
+    if (modus === "teams") bewaarVorige($("team").value, $("kanaal").value);
+    else bewaarVorigeSp();
   } finally {
     $("opslaan").disabled = false;
   }
@@ -484,12 +555,11 @@ async function opslaan() {
 
   const fouten = verslag.filter((v) => !v.ok);
   const goed = verslag.filter((v) => v.ok);
-  const teamNaam = $("team").selectedOptions[0]?.textContent || "";
-  const kanaalNaam = $("kanaal").selectedOptions[0]?.textContent || "";
+  const label = bestemmingsLabel();
 
   if (!fouten.length) {
     // Alles gelukt: formulier leegmaken en bevestiging tonen
-    toonKlaar(goed, teamNaam, kanaalNaam, lijst);
+    toonKlaar(goed, label, lijst);
     return;
   }
   // Deels mislukt: gelukte items uit het formulier halen, mislukte laten staan om opnieuw te proberen
@@ -501,13 +571,13 @@ async function opslaan() {
   $("resultaat").innerHTML = lijst(verslag);
 }
 
-function toonKlaar(goed, teamNaam, kanaalNaam, lijst) {
+function toonKlaar(goed, label, lijst) {
   $("formulier").hidden = true;
   $("items").innerHTML = "";
   $("resultaat").innerHTML = "";
   huidig = null;
   $("klaarTitel").textContent = goed.length === 1 ? "1 bestand opgeslagen" : `${goed.length} bestanden opgeslagen`;
-  $("klaarBestemming").textContent = `in ${teamNaam} › ${kanaalNaam}`;
+  $("klaarBestemming").textContent = `in ${label}`;
   $("klaarLijst").innerHTML = lijst(goed);
   $("klaar").hidden = false;
   status("Klaar.");
