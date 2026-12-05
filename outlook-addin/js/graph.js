@@ -14,15 +14,43 @@ export const GRAPH_SCOPES = [
 
 let pca;
 let loginHint;
+let account = null;
+let binnenOutlook = true;
 
-export async function initAuth(clientId, tenantId, hint) {
+/**
+ * Binnen Outlook: aanmelden via Outlook zelf (nested app authentication).
+ * Buiten Outlook (sleepvenster): gewone Microsoft-aanmelding met doorverwijzing; blijft onthouden.
+ */
+export async function initAuth(clientId, tenantId, hint, { inOutlook = true } = {}) {
   loginHint = hint;
-  pca = await msal.createNestablePublicClientApplication({
-    auth: { clientId, authority: `https://login.microsoftonline.com/${tenantId || "organizations"}` },
+  binnenOutlook = inOutlook;
+  const auth = { clientId, authority: `https://login.microsoftonline.com/${tenantId || "organizations"}` };
+  if (inOutlook) {
+    pca = await msal.createNestablePublicClientApplication({ auth });
+    return;
+  }
+  pca = await msal.createStandardPublicClientApplication({
+    auth: { ...auth, redirectUri: location.origin + location.pathname },
+    cache: { cacheLocation: "localStorage" },
   });
+  const terug = await pca.handleRedirectPromise();
+  account = terug?.account || pca.getAllAccounts()[0] || null;
+  if (!account) {
+    await pca.loginRedirect({ scopes: GRAPH_SCOPES });
+    await new Promise(() => {}); // pagina gaat naar het aanmeldscherm
+  }
+  pca.setActiveAccount(account);
 }
 
 async function token(scopes) {
+  if (!binnenOutlook) {
+    try {
+      return (await pca.acquireTokenSilent({ scopes, account })).accessToken;
+    } catch {
+      await pca.acquireTokenRedirect({ scopes, account });
+      await new Promise(() => {});
+    }
+  }
   const req = { scopes, loginHint };
   try {
     return (await pca.acquireTokenSilent(req)).accessToken;
@@ -30,6 +58,8 @@ async function token(scopes) {
     return (await pca.acquireTokenPopup(req)).accessToken;
   }
 }
+
+export const aangemeldAls = () => account?.username || "";
 
 const wacht = (ms) => new Promise((r) => setTimeout(r, ms));
 
