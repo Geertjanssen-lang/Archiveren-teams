@@ -105,10 +105,37 @@ export async function mijnOneDrive() {
   return { driveId: r.parentReference.driveId, itemId: r.id, webUrl: r.webUrl };
 }
 
-/** Mappen direct onder een map: [{id, name}] */
-export async function mappenIn(driveId, itemId) {
-  const k = await alles(`/drives/${driveId}/items/${itemId}/children?$select=id,name,folder&$top=200`);
-  return k.filter((x) => x.folder).map((x) => ({ id: x.id, name: x.name })).sort((a, b) => a.name.localeCompare(b.name, "nl"));
+/**
+ * Mappen bovenaan in OneDrive: eigen mappen, gedeelde mappen die als snelkoppeling in OneDrive staan,
+ * en mappen onder "Gedeeld met mij". Resultaat: [{waarde, driveId, id, name, soort, door}]
+ */
+export async function oneDriveMappen(driveId, rootId) {
+  const kinderen = await alles(`/drives/${driveId}/items/${rootId}/children?$top=200`);
+  const lijst = [];
+  for (const x of kinderen) {
+    if (x.folder) lijst.push({ driveId, id: x.id, name: x.name, soort: "eigen" });
+    else if (x.remoteItem?.folder) {
+      lijst.push({ driveId: x.remoteItem.parentReference.driveId, id: x.remoteItem.id, name: x.name, soort: "gedeeld",
+        door: x.remoteItem.shared?.owner?.user?.displayName || x.remoteItem.createdBy?.user?.displayName || "" });
+    }
+  }
+  try {
+    const gedeeld = await alles("/me/drive/sharedWithMe");
+    for (const x of gedeeld) {
+      const r = x.remoteItem;
+      if (!r?.folder) continue;
+      lijst.push({ driveId: r.parentReference.driveId, id: r.id, name: x.name || r.name, soort: "metmij",
+        door: r.shared?.owner?.user?.displayName || r.shared?.sharedBy?.user?.displayName || r.createdBy?.user?.displayName || "" });
+    }
+  } catch (e) {
+    console.warn("Gedeeld met mij niet opgehaald", e);
+  }
+  // Dubbels weg (snelkoppeling én gedeeld-met-mij naar dezelfde map)
+  const gezien = new Set();
+  return lijst
+    .map((m) => ({ ...m, waarde: m.driveId + "|" + m.id }))
+    .filter((m) => !gezien.has(m.waarde) && gezien.add(m.waarde))
+    .sort((a, b) => a.name.localeCompare(b.name, "nl"));
 }
 
 /** Submappen van een kanaalmap, tot 2 niveaus diep, als paden ("Offertes", "Offertes/2026"). */

@@ -1,4 +1,4 @@
-export const VERSIE = "1.6.2";
+export const VERSIE = "1.7";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -165,7 +165,10 @@ function keuzeCompleet() {
 
 async function bestemmingsMap() {
   if (modus === "teams") return kanaalMapVan($("team").value, $("kanaal").value);
-  return { driveId: oneDrive.driveId, itemId: $("odMap").value || oneDrive.itemId };
+  const v = $("odMap").value;
+  if (!v) return { driveId: oneDrive.driveId, itemId: oneDrive.itemId };
+  const [driveId, itemId] = v.split("|");
+  return { driveId, itemId };
 }
 
 function bestemmingsLabel() {
@@ -193,19 +196,25 @@ async function zetModus(nieuw, { bewaar = true } = {}) {
 async function laadOneDrive() {
   $("odMap").innerHTML = `<option value="">Mappen laden…</option>`;
   oneDrive = await g.mijnOneDrive();
-  odMappen = await g.mappenIn(oneDrive.driveId, oneDrive.itemId);
-  $("odMap").innerHTML = `<option value="">(bovenaan in OneDrive)</option>` +
-    odMappen.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+  odMappen = await g.oneDriveMappen(oneDrive.driveId, oneDrive.itemId);
+  const groep = (soort, titel) => {
+    const m = odMappen.filter((x) => x.soort === soort);
+    if (!m.length) return "";
+    return `<optgroup label="${titel}">` + m.map((x) =>
+      `<option value="${esc(x.waarde)}">${esc(x.name)}${x.door ? " — " + esc(x.door) : ""}</option>`).join("") + `</optgroup>`;
+  };
+  $("odMap").innerHTML = `<option value="">(bovenaan in mijn OneDrive)</option>` +
+    groep("eigen", "Mijn mappen") + groep("gedeeld", "Gedeelde mappen (snelkoppeling)") + groep("metmij", "Gedeeld met mij");
   let vorig = null;
   try { vorig = localStorage.getItem("teamsArchief.vorigeOd"); } catch {}
-  if (vorig && odMappen.some((m) => m.id === vorig)) $("odMap").value = vorig;
+  if (vorig && odMappen.some((m) => m.waarde === vorig)) $("odMap").value = vorig;
 }
 
 // Map in OneDrive voorstellen op naam (bv. map "Kortenaken" bij een mail over Kortenaken)
 async function stelOdMapVoor() {
   const eerste = huidig?.eerste;
   if (!eerste || !odMappen) return;
-  const odBest = zoekOpNaam(odMappen.map((m) => ({ id: m.id, displayName: m.name })), [
+  const odBest = zoekOpNaam(odMappen.map((m) => ({ id: m.waarde, displayName: m.name })), [
     [eerste.mail.subject, ...eerste.geanalyseerd.map((b) => b.naam)],
     [zonderGeschiedenis(eerste.mail.body?.content || "")],
   ], config);
