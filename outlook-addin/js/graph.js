@@ -371,6 +371,7 @@ export async function zoekBestanden(kql, extraVelden = [], { van = 0, aantal = 2
       from: van,
       size: aantal,
       fields: ["Filename", "Path", "SPWebUrl", "SiteTitle", "LastModifiedTime", "FileExtension", ...extraVelden],
+      sortProperties: [{ name: "LastModifiedTime", isDescending: true }], // nieuwste eerst
       trimDuplicates: false,
     }],
   };

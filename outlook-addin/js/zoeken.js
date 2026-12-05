@@ -7,7 +7,6 @@ import { normaliseer } from "./classify.js";
 
 const $ = (id) => document.getElementById(id);
 const PAGINA = new URL("zoeken.html", location.href).href.split("?")[0]; // adres zonder parameters
-const MAX_TONEN = 300;
 
 let config;
 let teams = [];
@@ -104,7 +103,8 @@ function vulKeuzelijsten() {
 // ---------- Zoeken ----------
 // Via de zoekindex van Microsoft 365: één vraag voor alle teams, antwoord meestal binnen een seconde.
 
-const MAX_OPHALEN = 600;
+const PER_KEER = 100;   // eerst de 100 nieuwste tonen; "Meer tonen" haalt de volgende op
+const MAX_FILTER = 500; // bij filters op submap of datum (gebeuren na het ophalen) dieper zoeken
 
 function zoekveld(naam) {
   return (config.zoekvelden || {})[naam] || "";
@@ -203,21 +203,25 @@ async function zoek() {
   }
 
   status("Zoeken…");
-  const kql = await bouwVraag(f);
-  const extra = Object.values(config.zoekvelden || {}).filter(Boolean);
-  const gevonden = [];
-  let meer = true;
-  while (meer && gevonden.length < MAX_OPHALEN) {
-    const r = await g.zoekBestanden(kql, extra, { van: gevonden.length, aantal: 200 });
-    if (mijnZoek !== zoekTeller) return; // intussen een nieuwe zoekopdracht
-    gevonden.push(...r.hits);
-    meer = r.meer && r.hits.length > 0;
-  }
+  huidigeZoek = { mijnZoek, f, kql: await bouwVraag(f), gevonden: [], meer: true };
+  await haalVolgende(f.submap || f.van || f.tot ? MAX_FILTER : PER_KEER);
+}
 
-  const treffers = gevonden.map(naarBestand).filter((b) => past(b, f));
+let huidigeZoek = null;
+
+async function haalVolgende(totAantal) {
+  const z = huidigeZoek;
+  const extra = Object.values(config.zoekvelden || {}).filter(Boolean);
+  while (z.meer && z.gevonden.length < totAantal) {
+    const r = await g.zoekBestanden(z.kql, extra, { van: z.gevonden.length, aantal: Math.min(PER_KEER, totAantal - z.gevonden.length) });
+    if (z.mijnZoek !== zoekTeller) return; // intussen een nieuwe zoekopdracht
+    z.gevonden.push(...r.hits);
+    z.meer = r.meer && r.hits.length > 0;
+  }
+  const treffers = z.gevonden.map(naarBestand).filter((b) => past(b, z.f));
   treffers.sort((a, b) => datumVan(b).localeCompare(datumVan(a)));
-  toonResultaten(treffers);
-  status(meer ? `Er zijn meer dan ${MAX_OPHALEN} treffers; verfijn je zoekopdracht.` : "");
+  toonResultaten(treffers, z.meer);
+  status("");
 }
 
 function datumVan(b) {
@@ -256,12 +260,17 @@ function icoon(naam) {
   return "📄";
 }
 
-function toonResultaten(treffers) {
-  $("aantal").textContent = treffers.length
-    ? `${treffers.length} bestand(en) gevonden${treffers.length > MAX_TONEN ? ` — de eerste ${MAX_TONEN} worden getoond, verfijn je zoekopdracht` : ""}`
+function toonResultaten(treffers, meer = false) {
+  $("aantal").innerHTML = treffers.length
+    ? (meer ? `De ${treffers.length} nieuwste bestanden — <button type="button" id="meerTonen" class="link">meer tonen</button> of verfijn je zoekopdracht`
+            : `${treffers.length} bestand(en) gevonden`)
     : "Geen bestanden gevonden met deze filters.";
+  $("meerTonen")?.addEventListener("click", () => {
+    status("Meer ophalen…");
+    haalVolgende(huidigeZoek.gevonden.length + PER_KEER).catch(toonFout);
+  });
 
-  $("resultaten").innerHTML = treffers.slice(0, MAX_TONEN).map((b) => {
+  $("resultaten").innerHTML = treffers.map((b) => {
     const ext = (b.naam.split(".").pop() || "").toLowerCase();
     const app = OFFICE[ext] && b.bestandUrl ? `${OFFICE[ext]}:ofe|u|${volledigGecodeerd(b.bestandUrl)}` : "";
     const mapUrl = b.bestandUrl ? b.bestandUrl.slice(0, b.bestandUrl.lastIndexOf("/")) : "";
