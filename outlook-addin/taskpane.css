@@ -65,3 +65,22 @@ button { font: inherit; cursor: pointer; }
 #resultaat ul { padding-left: 18px; }
 #resultaat .ok { color: var(--ok); }
 #resultaat .fout { color: var(--fout); }
+
+/* ---------- Sleepvenster ---------- */
+.sleepzone { display: flex; align-items: center; gap: 12px; border: 2px dashed #b8b9e6; border-radius: 10px;
+  padding: 14px; background: #f7f7fd; margin-top: 4px; flex-wrap: wrap; }
+.sleepzone[hidden] { display: none; }
+.sleeppijl { font-size: 30px; color: var(--accent); line-height: 1; }
+.sleeptekst { display: flex; flex-direction: column; gap: 2px; }
+.sleeptekst b { font-size: 14px; }
+.sleepzone .kies { cursor: pointer; text-decoration: underline; font-size: 12px; }
+.sleepzone .laatste { flex-basis: 100%; color: var(--ok); }
+body.sleept .sleepzone, body.sleept main { outline: 3px solid var(--accent); outline-offset: -3px; background: #ebebf8; }
+body.sleept::after { content: "Loslaten om toe te voegen"; position: fixed; inset: auto 0 10px 0; text-align: center;
+  color: var(--accent); font-weight: 600; pointer-events: none; }
+html[data-modus="sleep"] header { padding: 8px 12px 6px; }
+html[data-modus="sleep"] main { padding: 8px 12px 40px; }
+html[data-modus="sleep"] h1 { font-size: 14px; }
+.acties { display: flex; gap: 8px; }
+.acties .primair { flex: 1; }
+.secundair { background: #fff; color: var(--tekst); border: 1px solid var(--rand); border-radius: 4px; padding: 8px 12px; }

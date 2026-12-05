@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="nl" data-modus="sleep">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Archiveren naar Teams</title>
+  <!-- Sleepvenster: dezelfde code als de Outlook-knop, maar met bestanden in plaats van een mail -->
+  <script>
+    window.LAADVERSIE = "?v=" + Date.now();
+    document.write('<link rel="stylesheet" href="taskpane.css' + window.LAADVERSIE + '" />');
+  </script>
+  <script type="module">
+    import("./js/app.js" + window.LAADVERSIE).catch((e) => {
+      document.getElementById("status").textContent = "Fout bij laden: " + e.message;
+    });
+  </script>
+</head>
+<body>
+  <header>
+    <h1>Archiveren naar Teams</h1>
+    <div id="status" class="status">Bezig met laden…</div>
+  </header>
+
+  <main id="inhoud" hidden>
+    <!-- Klein venster: hier bestanden in slepen -->
+    <section id="sleepzone" class="sleepzone">
+      <div class="sleeppijl">⇩</div>
+      <div class="sleeptekst">
+        <b>Sleep bestanden hierheen</b>
+        <span class="reden">of <label class="link kies">kies bestanden<input type="file" id="kiesBestanden" multiple hidden /></label></span>
+      </div>
+      <div id="laatste" class="reden laatste"></div>
+    </section>
+
+    <!-- Na opslaan: dit scherm in plaats van het formulier -->
+    <section id="klaar" class="klaar" hidden>
+      <div class="vinkje">✓</div>
+      <h2 id="klaarTitel">Opgeslagen</h2>
+      <div id="klaarBestemming" class="reden"></div>
+      <div id="klaarLijst"></div>
+      <p class="reden">Sleep nieuwe bestanden in dit venster.</p>
+    </section>
+
+    <div id="formulier" hidden>
+    <section class="blok">
+      <h2>Bestemming</h2>
+      <div class="schakelaar" role="tablist" aria-label="Soort bestemming">
+        <button type="button" id="modusTeams" role="tab" class="actief">Teams</button>
+        <button type="button" id="modusOd" role="tab">OneDrive</button>
+      </div>
+      <div id="teamsKeuze">
+        <label>Team
+          <select id="team"></select>
+        </label>
+        <label>Kanaal
+          <select id="kanaal"></select>
+        </label>
+      </div>
+      <div id="odKeuze" hidden>
+        <label>Map in je OneDrive
+          <select id="odMap"><option value="">Mappen laden…</option></select>
+        </label>
+      </div>
+      <div id="bestemmingReden" class="reden"></div>
+    </section>
+
+    <section class="blok">
+      <h2>Wat opslaan?</h2>
+      <div id="items"></div>
+    </section>
+
+    <datalist id="lijstCategorieen"></datalist>
+    <datalist id="lijstOnderaannemers"></datalist>
+
+    <div class="acties">
+      <button id="opslaan" class="primair">Opslaan</button>
+      <button id="annuleren" class="secundair" type="button" hidden>Annuleren</button>
+    </div>
+    <div id="resultaat"></div>
+    </div>
+  </main>
+
+  <template id="itemSjabloon">
+    <article class="item">
+      <div class="itemkop">
+        <input type="checkbox" class="aan" />
+        <span class="icoon"></span>
+        <input type="text" class="bestandsnaam" aria-label="Bestandsnaam" />
+      </div>
+      <div class="velden">
+        <div class="veld">
+          <span class="lbl">Documenttype</span>
+          <div class="chips"></div>
+          <input type="text" class="nieuwType" list="lijstCategorieen" placeholder="+ type toevoegen" />
+        </div>
+        <label class="veld"><span class="lbl">Projectnummer</span><input type="text" class="projectnummer" /></label>
+        <label class="veld"><span class="lbl">Onderaannemer</span><input type="text" class="onderaannemer" list="lijstOnderaannemers" /></label>
+        <label class="veld"><span class="lbl">Submap</span>
+          <select class="submapKeuze"></select>
+          <input type="text" class="submap nieuweMap" placeholder="Naam nieuwe map (bv. Offertes of Offertes/2026)" hidden />
+        </label>
+        <label class="veld"><span class="lbl">Opmerking</span><input type="text" class="opmerking" /></label>
+        <div class="reden"></div>
+        <button type="button" class="kopieer link">Metadata van mail overnemen</button>
+      </div>
+    </article>
+  </template>
+</body>
+</html>

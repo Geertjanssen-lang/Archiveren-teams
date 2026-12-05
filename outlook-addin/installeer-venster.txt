@@ -1,0 +1,94 @@
+# Installatie van het sleepvenster "Archiveren naar Teams"
+# Gebruik: open PowerShell (niet als beheerder nodig) en plak:
+#   irm https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/installeer-venster.txt | iex
+# Opnieuw uitvoeren = bijwerken naar de nieuwste versie.
+
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+
+$basis = 'https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin'
+$doel  = Join-Path $env:LOCALAPPDATA 'TeamsArchief'
+$tmp   = Join-Path $env:TEMP ('teamsarchief_' + [guid]::NewGuid().ToString('N'))
+
+function Stap($tekst) { Write-Host "  - $tekst" -ForegroundColor Cyan }
+
+try {
+    Write-Host ''
+    Write-Host 'Archiveren naar Teams - sleepvenster installeren' -ForegroundColor White
+    Write-Host ''
+
+    Stap 'Lopend venster sluiten (indien open)'
+    Get-Process -Name TeamsArchief -ErrorAction SilentlyContinue | Stop-Process -Force
+    Start-Sleep -Milliseconds 500
+
+    New-Item -ItemType Directory -Force -Path $doel | Out-Null
+    New-Item -ItemType Directory -Force -Path $tmp  | Out-Null
+
+    Stap 'Programmacode ophalen'
+    $t = [DateTime]::Now.Ticks
+    Invoke-WebRequest "$basis/venster.cs?t=$t"  -OutFile (Join-Path $tmp 'venster.cs') -UseBasicParsing
+    Invoke-WebRequest "$basis/venster.ico?t=$t" -OutFile (Join-Path $doel 'icon.ico')  -UseBasicParsing
+
+    Stap 'Microsoft WebView2-onderdelen ophalen (nuget.org)'
+    Invoke-WebRequest 'https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2' -OutFile (Join-Path $tmp 'webview2.zip') -UseBasicParsing
+    Expand-Archive -Path (Join-Path $tmp 'webview2.zip') -DestinationPath (Join-Path $tmp 'wv2') -Force
+
+    function ZoekDll($naam) {
+        $kandidaten = Get-ChildItem -Path (Join-Path $tmp 'wv2') -Recurse -Filter $naam |
+            Where-Object { $_.FullName -match '\\net4[0-9]*\\' } | Sort-Object FullName -Descending
+        if (-not $kandidaten) { throw "$naam niet gevonden in het WebView2-pakket" }
+        return $kandidaten[0].FullName
+    }
+    Copy-Item (ZoekDll 'Microsoft.Web.WebView2.Core.dll')     $doel -Force
+    Copy-Item (ZoekDll 'Microsoft.Web.WebView2.WinForms.dll') $doel -Force
+    $loader = Get-ChildItem -Path (Join-Path $tmp 'wv2') -Recurse -Filter 'WebView2Loader.dll' |
+        Where-Object { $_.FullName -match '\\win-x64\\' } | Select-Object -First 1
+    if (-not $loader) { throw 'WebView2Loader.dll (x64) niet gevonden' }
+    Copy-Item $loader.FullName $doel -Force
+
+    Stap 'Venster bouwen'
+    $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+    if (-not (Test-Path $csc)) { throw '.NET Framework 4 (csc.exe) niet gevonden op deze pc' }
+    $ErrorActionPreference = 'Continue'   # meldingen van de compiler mogen het script niet afbreken
+    $uitvoer = & $csc /nologo /target:winexe /platform:x64 /optimize+ `
+        "/out:$doel\TeamsArchief.exe" "/win32icon:$doel\icon.ico" `
+        "/r:$doel\Microsoft.Web.WebView2.Core.dll" "/r:$doel\Microsoft.Web.WebView2.WinForms.dll" `
+        /r:System.Windows.Forms.dll /r:System.Drawing.dll `
+        (Join-Path $tmp 'venster.cs') 2>&1
+    $ErrorActionPreference = 'Stop'
+    if ($LASTEXITCODE -ne 0) { $uitvoer | Out-Host; throw 'Bouwen van het venster mislukt (zie meldingen hierboven)' }
+
+    Stap 'Snelkoppelingen maken (bureaublad, Startmenu, automatisch starten met Windows)'
+    $shell = New-Object -ComObject WScript.Shell
+    $plekken = @(
+        [Environment]::GetFolderPath('Desktop'),
+        [Environment]::GetFolderPath('Programs'),
+        [Environment]::GetFolderPath('Startup')
+    )
+    foreach ($plek in $plekken) {
+        $lnk = $shell.CreateShortcut((Join-Path $plek 'Archiveren naar Teams.lnk'))
+        $lnk.TargetPath = Join-Path $doel 'TeamsArchief.exe'
+        $lnk.WorkingDirectory = $doel
+        $lnk.IconLocation = Join-Path $doel 'icon.ico'
+        $lnk.Description = 'Bestanden naar Teams of OneDrive slepen'
+        $lnk.Save()
+    }
+
+    Stap 'Venster starten'
+    Start-Process (Join-Path $doel 'TeamsArchief.exe')
+
+    Write-Host ''
+    Write-Host 'Klaar! Het venster staat rechtsonder op je scherm.' -ForegroundColor Green
+    Write-Host 'De eerste keer vraagt het je om aan te melden met je Microsoft 365-account.' -ForegroundColor Green
+    Write-Host ''
+}
+catch {
+    Write-Host ''
+    Write-Host ('FOUT: ' + $_.Exception.Message) -ForegroundColor Red
+    Write-Host 'Kopieer deze volledige tekst en bezorg ze aan Claude.' -ForegroundColor Yellow
+    Write-Host ''
+}
+finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}

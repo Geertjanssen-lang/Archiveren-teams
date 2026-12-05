@@ -1,0 +1,232 @@
+// Archiveren naar Teams - sleepvenster
+// Klein venster dat altijd bovenaan blijft. Bestanden die je erin sleept, worden opgeslagen
+// in Teams of OneDrive met voorgestelde metadata (zelfde werking als de knop in Outlook).
+// Wordt bij de installatie op de pc zelf gecompileerd (C# 5, .NET Framework 4.x).
+
+using System;
+using System.Diagnostics;
+using System.Drawing;
+using System.IO;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+using Microsoft.Web.WebView2.Core;
+using Microsoft.Web.WebView2.WinForms;
+
+namespace TeamsArchief
+{
+    static class Program
+    {
+        [DllImport("shcore.dll")]
+        static extern int SetProcessDpiAwareness(int waarde);
+        [DllImport("user32.dll")]
+        static extern bool SetProcessDPIAware();
+
+        // Scherpe tekst op schermen met schaal 125% / 150% (anders vergroot Windows het venster wazig)
+        static void ZetScherpeWeergave()
+        {
+            try { SetProcessDpiAwareness(2); }
+            catch { try { SetProcessDPIAware(); } catch { } }
+        }
+
+        [STAThread]
+        static void Main()
+        {
+            bool nieuw;
+            using (Mutex slot = new Mutex(true, "Jaraco.TeamsArchief.Sleepvenster", out nieuw))
+            {
+                if (!nieuw)
+                {
+                    // Draait al: dat venster naar voren halen in plaats van een tweede te openen
+                    Venster.BrengBestaandNaarVoren();
+                    return;
+                }
+                ZetScherpeWeergave();
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                Application.Run(new Venster());
+            }
+        }
+    }
+
+    class Venster : Form
+    {
+        const string Titel = "Archiveren naar Teams";
+        const string Adres = "https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/drop.html";
+        const string EigenSite = "https://geertjanssen-lang.github.io/";
+
+        readonly string map;
+        readonly string instellingen;
+        readonly WebView2 web;
+
+        int hoogteKlein;
+        int hoogteGroot;
+        float schaal = 1f;
+        bool groot = false;
+        int topKlein = int.MinValue;
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr FindWindow(string klasse, string titel);
+        [DllImport("user32.dll")]
+        static extern bool ShowWindow(IntPtr venster, int opdracht);
+        [DllImport("user32.dll")]
+        static extern bool SetForegroundWindow(IntPtr venster);
+
+        int Px(int waarde) { return (int)Math.Round(waarde * schaal); }
+
+        public static void BrengBestaandNaarVoren()
+        {
+            IntPtr h = FindWindow(null, Titel);
+            if (h != IntPtr.Zero)
+            {
+                ShowWindow(h, 9); // SW_RESTORE
+                SetForegroundWindow(h);
+            }
+        }
+
+        public Venster()
+        {
+            map = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TeamsArchief");
+            Directory.CreateDirectory(map);
+            instellingen = Path.Combine(map, "venster.txt");
+
+            using (Graphics gr = CreateGraphics()) schaal = gr.DpiX / 96f;
+            hoogteKlein = Px(190);
+            hoogteGroot = Px(720);
+
+            Text = Titel;
+            TopMost = true;              // altijd boven andere vensters
+            MaximizeBox = false;
+            ShowInTaskbar = true;
+            FormBorderStyle = FormBorderStyle.Sizable;
+            MinimumSize = new Size(Px(280), Px(150));
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.White;
+
+            string ico = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "icon.ico");
+            if (File.Exists(ico))
+            {
+                try { Icon = new Icon(ico); } catch { }
+            }
+
+            ClientSize = new Size(Px(360), hoogteKlein);
+            Rectangle werk = Screen.PrimaryScreen.WorkingArea;
+            Location = new Point(werk.Right - Width - Px(24), werk.Bottom - Height - Px(24));
+            LeesInstellingen();
+
+            web = new WebView2();
+            web.Dock = DockStyle.Fill;
+            web.CreationProperties = new CoreWebView2CreationProperties();
+            web.CreationProperties.UserDataFolder = Path.Combine(map, "WebView2"); // aanmelding blijft bewaard
+            Controls.Add(web);
+
+            Load += VensterGeladen;
+            ResizeEnd += delegate { OnthoudHoogte(); };
+            FormClosing += delegate { BewaarInstellingen(); };
+        }
+
+        async void VensterGeladen(object sender, EventArgs e)
+        {
+            try
+            {
+                await web.EnsureCoreWebView2Async(null);
+            }
+            catch (Exception fout)
+            {
+                MessageBox.Show(
+                    "Het venster kan niet starten omdat Microsoft Edge WebView2 ontbreekt.\n\n" +
+                    "Installeer de 'WebView2 Runtime' via https://go.microsoft.com/fwlink/p/?LinkId=2124703 en probeer opnieuw.\n\n" +
+                    fout.Message, Titel, MessageBoxButtons.OK, MessageBoxIcon.Error);
+                Close();
+                return;
+            }
+            CoreWebView2 kern = web.CoreWebView2;
+            kern.Settings.IsStatusBarEnabled = false;
+            kern.Settings.IsZoomControlEnabled = true;
+            kern.WebMessageReceived += BerichtOntvangen;
+            kern.NewWindowRequested += NieuwVensterGevraagd;
+            kern.NavigationStarting += NavigatieStart;
+            kern.Navigate(Adres);
+        }
+
+        // De pagina vraagt een klein (sleepzone) of groot (formulier) venster
+        void BerichtOntvangen(object sender, CoreWebView2WebMessageReceivedEventArgs e)
+        {
+            string bericht;
+            try { bericht = e.TryGetWebMessageAsString(); }
+            catch { return; }
+            if (bericht == "grootte:klein") ZetGrootte(false);
+            else if (bericht == "grootte:groot") ZetGrootte(true);
+        }
+
+        // Aanmelden bij Microsoft heeft ruimte nodig
+        void NavigatieStart(object sender, CoreWebView2NavigationStartingEventArgs e)
+        {
+            if (!e.Uri.StartsWith(EigenSite, StringComparison.OrdinalIgnoreCase)) ZetGrootte(true);
+        }
+
+        // Links (bv. naar opgeslagen bestanden) openen in de gewone browser
+        void NieuwVensterGevraagd(object sender, CoreWebView2NewWindowRequestedEventArgs e)
+        {
+            e.Handled = true;
+            try { Process.Start(new ProcessStartInfo(e.Uri) { UseShellExecute = true }); }
+            catch { }
+        }
+
+        void ZetGrootte(bool nieuwGroot)
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (nieuwGroot == groot) return;
+            Rectangle werk = Screen.FromControl(this).WorkingArea;
+            if (nieuwGroot) topKlein = Top;
+            groot = nieuwGroot;
+
+            int hoogte = groot ? Math.Min(hoogteGroot, werk.Height - Px(40)) : hoogteKlein;
+            ClientSize = new Size(ClientSize.Width, hoogte);
+
+            if (!groot && topKlein != int.MinValue) Top = topKlein;   // terug naar de oude plaats
+            if (Bottom > werk.Bottom) Top = Math.Max(werk.Top, werk.Bottom - Height); // binnen het scherm houden
+            if (Top < werk.Top) Top = werk.Top;
+        }
+
+        void OnthoudHoogte()
+        {
+            if (WindowState != FormWindowState.Normal) return;
+            if (groot) hoogteGroot = ClientSize.Height;
+            else hoogteKlein = ClientSize.Height;
+            BewaarInstellingen();
+        }
+
+        void LeesInstellingen()
+        {
+            try
+            {
+                if (!File.Exists(instellingen)) return;
+                string[] d = File.ReadAllText(instellingen).Trim().Split(';');
+                if (d.Length < 5) return;
+                int x = int.Parse(d[0]), y = int.Parse(d[1]), b = int.Parse(d[2]);
+                hoogteKlein = Math.Max(Px(150), int.Parse(d[3]));
+                hoogteGroot = Math.Max(Px(300), int.Parse(d[4]));
+                ClientSize = new Size(Math.Max(Px(280), b), hoogteKlein);
+                Rectangle plek = new Rectangle(x, y, Width, Height);
+                foreach (Screen s in Screen.AllScreens)
+                {
+                    if (s.WorkingArea.IntersectsWith(plek)) { Location = new Point(x, y); break; } // enkel als het scherm er nog is
+                }
+            }
+            catch { }
+        }
+
+        void BewaarInstellingen()
+        {
+            try
+            {
+                if (WindowState != FormWindowState.Normal) return;
+                int y = (groot && topKlein != int.MinValue) ? topKlein : Top;
+                File.WriteAllText(instellingen, string.Join(";", new string[] {
+                    Left.ToString(), y.ToString(), ClientSize.Width.ToString(), hoogteKlein.ToString(), hoogteGroot.ToString() }));
+            }
+            catch { }
+        }
+    }
+}
