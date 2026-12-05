@@ -6,7 +6,7 @@
            xmlns:mailappor="http://schemas.microsoft.com/office/mailappversionoverrides/1.0"
            xsi:type="MailApp">
   <Id>9ca38df4-6d43-4932-b10a-bf82f144f3ac</Id>
-  <Version>1.2.0.0</Version>
+  <Version>1.3.0.0</Version>
   <ProviderName>Intern</ProviderName>
   <DefaultLocale>nl-NL</DefaultLocale>
   <DisplayName DefaultValue="Archiveren naar Teams" />
@@ -75,6 +75,31 @@
               </OfficeTab>
             </ExtensionPoint>
           </DesktopFormFactor>
+          <!-- Outlook op iPhone/iPad en Android: knop bij het lezen van een mail -->
+          <MobileFormFactor>
+            <ExtensionPoint xsi:type="MobileMessageReadCommandSurface">
+              <Group id="grpArchiefMobiel">
+                <Label resid="grpLabel" />
+                <Control xsi:type="MobileButton" id="btnArchiefMobiel">
+                  <Label resid="btnLabel" />
+                  <Icon xsi:type="bt:MobileIconList">
+                    <bt:Image size="25" scale="1" resid="i25" />
+                    <bt:Image size="25" scale="2" resid="i25" />
+                    <bt:Image size="25" scale="3" resid="i25" />
+                    <bt:Image size="32" scale="1" resid="i32" />
+                    <bt:Image size="32" scale="2" resid="i32" />
+                    <bt:Image size="32" scale="3" resid="i32" />
+                    <bt:Image size="48" scale="1" resid="i48" />
+                    <bt:Image size="48" scale="2" resid="i48" />
+                    <bt:Image size="48" scale="3" resid="i48" />
+                  </Icon>
+                  <Action xsi:type="ShowTaskpane">
+                    <SourceLocation resid="paneUrl" />
+                  </Action>
+                </Control>
+              </Group>
+            </ExtensionPoint>
+          </MobileFormFactor>
         </Host>
       </Hosts>
       <Resources>
@@ -82,6 +107,8 @@
           <bt:Image id="i16" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-16.png" />
           <bt:Image id="i32" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-32.png" />
           <bt:Image id="i80" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-80.png" />
+          <bt:Image id="i25" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-25.png" />
+          <bt:Image id="i48" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/assets/icon-48.png" />
         </bt:Images>
         <bt:Urls>
           <bt:Url id="paneUrl" DefaultValue="https://geertjanssen-lang.github.io/Archiveren-teams/outlook-addin/taskpane.html" />

@@ -37,6 +37,19 @@
     { "naam": "Voorbeeld Bouw bv", "aliassen": ["Voorbeeld Bouw"], "domeinen": ["voorbeeldbouw.be"] }
   ],
 
+  "_uitleg_zoekvelden": "Koppeling van de metadatakolommen aan de zoekindex (SharePoint-beheercentrum > Zoeken > Zoekschema). Niet wijzigen zonder ook het zoekschema aan te passen.",
+
+  "zoekvelden": {
+    "projectnummer": "RefinableString00",
+    "documenttype":  "RefinableString01",
+    "onderaannemer": "RefinableString02",
+    "afzender":      "RefinableString03",
+    "opmerking":     "RefinableString04",
+    "ontvangen":     "RefinableDate00"
+  },
+
+  "zoekBereik": "https://jaraconv.sharepoint.com/sites/",
+
   "_uitleg_submappen": "Welk documenttype naar welke submap gaat. Volgorde = voorrang: het eerste type in deze lijst dat bij een bestand hoort, bepaalt de submap. Laat een submap leeg (\"\") om rechtstreeks in de kanaalmap op te slaan. Een schuine streep maakt een map in een map, bv. \"Facturen/Onderaannemers\".",
 
   "submappen": {

@@ -84,3 +84,6 @@ html[data-modus="sleep"] h1 { font-size: 14px; }
 .acties { display: flex; gap: 8px; }
 .acties .primair { flex: 1; }
 .secundair { background: #fff; color: var(--tekst); border: 1px solid var(--rand); border-radius: 4px; padding: 8px 12px; }
+
+.kop { display: flex; align-items: baseline; justify-content: space-between; gap: 8px; }
+.submapReden { font-style: italic; }
