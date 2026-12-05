@@ -1,4 +1,4 @@
-export const VERSIE = "1.6";
+export const VERSIE = "1.6.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -29,6 +29,13 @@ function toonFout(e) {
 }
 
 async function start() {
+  // Oude taskpane.html uit de cache bij een nieuwe app.js? Eén keer herladen met een nieuw adres.
+  if (!$("modusOd") || !$("odMap") || !$("klaar")) {
+    let al = false;
+    try { al = sessionStorage.getItem("teamsArchief.herladen") === VERSIE; sessionStorage.setItem("teamsArchief.herladen", VERSIE); } catch {}
+    if (!al) { location.replace(location.pathname + "?r=" + Date.now()); return; }
+    throw new Error("Het paneel is maar half bijgewerkt. Sluit het paneel, wacht een minuut en open het opnieuw.");
+  }
   document.querySelector("h1").insertAdjacentHTML("beforeend", ` <span class="versie">v${VERSIE}</span>`);
   status("Configuratie laden…");
   config = await (await fetch("config.json", { cache: "no-store" })).json();
