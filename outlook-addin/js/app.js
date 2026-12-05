@@ -1,4 +1,4 @@
-export const VERSIE = "1.7";
+export const VERSIE = "1.7.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -196,7 +196,7 @@ async function zetModus(nieuw, { bewaar = true } = {}) {
 async function laadOneDrive() {
   $("odMap").innerHTML = `<option value="">Mappen laden…</option>`;
   oneDrive = await g.mijnOneDrive();
-  odMappen = await g.oneDriveMappen(oneDrive.driveId, oneDrive.itemId);
+  odMappen = await g.oneDriveMappen(oneDrive.driveId, oneDrive.itemId, oneDrive.webUrl);
   const groep = (soort, titel) => {
     const m = odMappen.filter((x) => x.soort === soort);
     if (!m.length) return "";

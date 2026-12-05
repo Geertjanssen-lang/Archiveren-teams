@@ -105,11 +105,39 @@ export async function mijnOneDrive() {
   return { driveId: r.parentReference.driveId, itemId: r.id, webUrl: r.webUrl };
 }
 
+/** Mappen in de OneDrive van collega's die met jou gedeeld zijn (via Microsoft Search). */
+async function gedeeldeMappenViaZoeken(mijnWebUrl) {
+  const m = /^(https:\/\/[^/]+-my\.sharepoint\.com)(\/personal\/[^/]+)/i.exec(mijnWebUrl || "");
+  if (!m) return [];
+  const [, host, mijnPad] = m;
+  const body = {
+    requests: [{
+      entityTypes: ["driveItem"],
+      query: { queryString: `IsContainer:true path:"${host}/personal/"` },
+      from: 0,
+      size: 300,
+    }],
+  };
+  const r = await verzoek("/search/query", { method: "POST", body });
+  const hits = (r.value?.[0]?.hitsContainers || []).flatMap((c) => c.hits || []);
+  const mappen = hits
+    .map((h) => h.resource)
+    .filter((x) => x?.webUrl && x.parentReference?.driveId && !x.webUrl.toLowerCase().startsWith((host + mijnPad).toLowerCase()));
+  // Enkel de bovenste gedeelde map tonen, niet elke submap daarin
+  const urls = mappen.map((x) => decodeURI(x.webUrl).toLowerCase());
+  return mappen
+    .filter((x, i) => !urls.some((u, j) => j !== i && urls[i].startsWith(u + "/")))
+    .map((x) => ({
+      driveId: x.parentReference.driveId, id: x.id, name: x.name, soort: "metmij",
+      door: x.createdBy?.user?.displayName || x.lastModifiedBy?.user?.displayName || "",
+    }));
+}
+
 /**
  * Mappen bovenaan in OneDrive: eigen mappen, gedeelde mappen die als snelkoppeling in OneDrive staan,
  * en mappen onder "Gedeeld met mij". Resultaat: [{waarde, driveId, id, name, soort, door}]
  */
-export async function oneDriveMappen(driveId, rootId) {
+export async function oneDriveMappen(driveId, rootId, mijnWebUrl = "") {
   const kinderen = await alles(`/drives/${driveId}/items/${rootId}/children?$top=200`);
   const lijst = [];
   for (const x of kinderen) {
@@ -119,16 +147,12 @@ export async function oneDriveMappen(driveId, rootId) {
         door: x.remoteItem.shared?.owner?.user?.displayName || x.remoteItem.createdBy?.user?.displayName || "" });
     }
   }
+  // "Gedeeld met mij": de oude sharedWithMe-functie is door Microsoft afgeschaft (geeft sinds nov. 2026 niets meer).
+  // Daarom zoeken we via Microsoft Search naar mappen in de OneDrive van anderen waar je toegang toe hebt.
   try {
-    const gedeeld = await alles("/me/drive/sharedWithMe");
-    for (const x of gedeeld) {
-      const r = x.remoteItem;
-      if (!r?.folder) continue;
-      lijst.push({ driveId: r.parentReference.driveId, id: r.id, name: x.name || r.name, soort: "metmij",
-        door: r.shared?.owner?.user?.displayName || r.shared?.sharedBy?.user?.displayName || r.createdBy?.user?.displayName || "" });
-    }
+    lijst.push(...(await gedeeldeMappenViaZoeken(mijnWebUrl)));
   } catch (e) {
-    console.warn("Gedeeld met mij niet opgehaald", e);
+    console.warn("Gedeelde mappen zoeken mislukt", e);
   }
   // Dubbels weg (snelkoppeling én gedeeld-met-mij naar dezelfde map)
   const gezien = new Set();
