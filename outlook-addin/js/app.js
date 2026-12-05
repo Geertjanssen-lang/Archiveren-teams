@@ -1,4 +1,4 @@
-export const VERSIE = "1.6.1";
+export const VERSIE = "1.6.2";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -28,14 +28,45 @@ function toonFout(e) {
   status("Fout: " + (e.message || e), true);
 }
 
-async function start() {
-  // Oude taskpane.html uit de cache bij een nieuwe app.js? Eén keer herladen met een nieuw adres.
-  if (!$("modusOd") || !$("odMap") || !$("klaar")) {
-    let al = false;
-    try { al = sessionStorage.getItem("teamsArchief.herladen") === VERSIE; sessionStorage.setItem("teamsArchief.herladen", VERSIE); } catch {}
-    if (!al) { location.replace(location.pathname + "?r=" + Date.now()); return; }
-    throw new Error("Het paneel is maar half bijgewerkt. Sluit het paneel, wacht een minuut en open het opnieuw.");
+// De server kan nog een oudere taskpane.html leveren dan deze app.js.
+// Ontbrekende schermonderdelen worden daarom hier aangemaakt, zodat elke combinatie werkt.
+function vulSchermAan() {
+  const bestemming = $("team")?.closest("section");
+  if (bestemming && !$("modusOd")) {
+    bestemming.querySelector(".schakelaar")?.remove();
+    $("spKeuze")?.remove();
+    let teamsKeuze = $("teamsKeuze");
+    if (!teamsKeuze) {
+      teamsKeuze = document.createElement("div");
+      teamsKeuze.id = "teamsKeuze";
+      $("team").closest("label").before(teamsKeuze);
+      teamsKeuze.append($("team").closest("label"), $("kanaal").closest("label"));
+    }
+    teamsKeuze.insertAdjacentHTML("beforebegin",
+      `<div class="schakelaar" role="tablist" aria-label="Soort bestemming">
+         <button type="button" id="modusTeams" role="tab" class="actief">Teams</button>
+         <button type="button" id="modusOd" role="tab">OneDrive</button>
+       </div>`);
+    teamsKeuze.insertAdjacentHTML("afterend",
+      `<div id="odKeuze" hidden><label>Map in je OneDrive
+         <select id="odMap"><option value="">Mappen laden…</option></select></label></div>`);
   }
+  if (!$("klaar")) {
+    $("inhoud").insertAdjacentHTML("afterbegin",
+      `<section id="klaar" class="klaar" hidden><div class="vinkje">✓</div><h2 id="klaarTitel">Opgeslagen</h2>
+       <div id="klaarBestemming" class="reden"></div><div id="klaarLijst"></div>
+       <p class="reden">Selecteer een andere mail om verder te archiveren.</p></section>`);
+  }
+  if (!$("formulier")) {
+    const f = document.createElement("div");
+    f.id = "formulier";
+    [...$("inhoud").children].filter((c) => c.id !== "klaar").forEach((c) => f.appendChild(c));
+    $("inhoud").appendChild(f);
+  }
+}
+
+async function start() {
+  vulSchermAan();
   document.querySelector("h1").insertAdjacentHTML("beforeend", ` <span class="versie">v${VERSIE}</span>`);
   status("Configuratie laden…");
   config = await (await fetch("config.json", { cache: "no-store" })).json();
