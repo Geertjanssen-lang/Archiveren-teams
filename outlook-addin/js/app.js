@@ -1,4 +1,4 @@
-export const VERSIE = "1.5";
+export const VERSIE = "1.6";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -58,12 +58,11 @@ async function start() {
   $("team").addEventListener("change", () => kiesTeam($("team").value, null).catch(toonFout));
   $("kanaal").addEventListener("change", () => laadMappen().catch(toonFout));
   $("modusTeams").addEventListener("click", () => zetModus("teams").catch(toonFout));
-  $("modusSp").addEventListener("click", () => zetModus("sharepoint").catch(toonFout));
-  $("site").addEventListener("change", () => kiesSite($("site").value, null).catch(toonFout));
-  $("bibliotheek").addEventListener("change", () => laadMappen().catch(toonFout));
+  $("modusOd").addEventListener("click", () => zetModus("onedrive").catch(toonFout));
+  $("odMap").addEventListener("change", () => laadMappen().catch(toonFout));
   let vorigeModus = "teams";
   try { vorigeModus = localStorage.getItem("teamsArchief.modus") || "teams"; } catch {}
-  if (vorigeModus === "sharepoint") await zetModus("sharepoint", { bewaar: false });
+  if (vorigeModus === "onedrive") await zetModus("onedrive", { bewaar: false });
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
@@ -116,72 +115,72 @@ async function kanaalMapVan(teamId, kanaalId) {
   return kanaalMapCache.get(sleutel);
 }
 
-// ---------- Bestemming: Teams-kanaal of SharePoint-bibliotheek ----------
+// ---------- Bestemming: Teams-kanaal of map in eigen OneDrive ----------
 
 let modus = "teams";
-let sites = null;
-const bibliotheekCache = new Map();
-const rootCache = new Map();
+let oneDrive = null;   // {driveId, itemId}
+let odMappen = null;   // mappen bovenaan in OneDrive: [{id, name}]
 
 function keuzeCompleet() {
-  return modus === "teams" ? !!($("team").value && $("kanaal").value) : !!($("site").value && $("bibliotheek").value);
+  return modus === "teams" ? !!($("team").value && $("kanaal").value) : !!oneDrive;
 }
 
 async function bestemmingsMap() {
   if (modus === "teams") return kanaalMapVan($("team").value, $("kanaal").value);
-  const driveId = $("bibliotheek").value;
-  if (!rootCache.has(driveId)) rootCache.set(driveId, await g.bibliotheekRoot(driveId));
-  return rootCache.get(driveId);
+  return { driveId: oneDrive.driveId, itemId: $("odMap").value || oneDrive.itemId };
 }
 
 function bestemmingsLabel() {
   const tekst = (id) => $(id).selectedOptions[0]?.textContent || "";
-  return modus === "teams" ? `${tekst("team")} › ${tekst("kanaal")}` : `SharePoint: ${tekst("site")} › ${tekst("bibliotheek")}`;
+  return modus === "teams" ? `${tekst("team")} › ${tekst("kanaal")}` : `OneDrive › ${tekst("odMap")}`;
 }
 
 async function zetModus(nieuw, { bewaar = true } = {}) {
-  // Uitlegtekst per modus bewaren/terugzetten
   const reden = $("bestemmingReden");
-  if (modus === "teams" && nieuw === "sharepoint") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
-  if (modus === "sharepoint" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
+  if (modus === "teams" && nieuw === "onedrive") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
+  if (modus === "onedrive" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
   modus = nieuw;
   $("modusTeams").classList.toggle("actief", modus === "teams");
-  $("modusSp").classList.toggle("actief", modus === "sharepoint");
+  $("modusOd").classList.toggle("actief", modus === "onedrive");
   $("teamsKeuze").hidden = modus !== "teams";
-  $("spKeuze").hidden = modus !== "sharepoint";
+  $("odKeuze").hidden = modus !== "onedrive";
   if (bewaar) try { localStorage.setItem("teamsArchief.modus", modus); } catch {}
-  if (modus === "sharepoint" && !sites) await laadSites();
+  if (modus === "onedrive") {
+    if (!oneDrive) await laadOneDrive();
+    await stelOdMapVoor();
+  }
   await laadMappen();
 }
 
-async function laadSites() {
-  $("site").innerHTML = `<option value="">Sites laden…</option>`;
-  sites = (await g.sharepointSites()).sort((a, b) => a.displayName.localeCompare(b.displayName, "nl"));
-  $("site").innerHTML = `<option value="">— kies een site —</option>` +
-    sites.map((x) => `<option value="${esc(x.id)}">${esc(x.displayName)}</option>`).join("");
-  const vorig = leesVorigeSp();
-  if (vorig && sites.some((x) => x.id === vorig.siteId)) await kiesSite(vorig.siteId, vorig.driveId, { mappen: false });
+async function laadOneDrive() {
+  $("odMap").innerHTML = `<option value="">Mappen laden…</option>`;
+  oneDrive = await g.mijnOneDrive();
+  odMappen = await g.mappenIn(oneDrive.driveId, oneDrive.itemId);
+  $("odMap").innerHTML = `<option value="">(bovenaan in OneDrive)</option>` +
+    odMappen.map((m) => `<option value="${esc(m.id)}">${esc(m.name)}</option>`).join("");
+  let vorig = null;
+  try { vorig = localStorage.getItem("teamsArchief.vorigeOd"); } catch {}
+  if (vorig && odMappen.some((m) => m.id === vorig)) $("odMap").value = vorig;
 }
 
-async function kiesSite(siteId, driveId, { mappen: ookMappen = true } = {}) {
-  $("site").value = siteId || "";
-  if (!siteId) { $("bibliotheek").innerHTML = ""; if (ookMappen) await laadMappen(); return; }
-  $("bibliotheek").innerHTML = `<option value="">Bibliotheken laden…</option>`;
-  if (!bibliotheekCache.has(siteId)) bibliotheekCache.set(siteId, await g.bibliotheken(siteId));
-  const bibs = bibliotheekCache.get(siteId);
-  $("bibliotheek").innerHTML = bibs.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
-  // Standaard: de gekozen of anders de gewone documentenbibliotheek
-  const standaard = bibs.find((b) => b.id === driveId) ||
-    bibs.find((b) => /^(documenten|gedeelde documenten|documents|shared documents)$/i.test(b.name)) || bibs[0];
-  if (standaard) $("bibliotheek").value = standaard.id;
-  if (ookMappen) await laadMappen();
+// Map in OneDrive voorstellen op naam (bv. map "Kortenaken" bij een mail over Kortenaken)
+async function stelOdMapVoor() {
+  const eerste = huidig?.eerste;
+  if (!eerste || !odMappen) return;
+  const odBest = zoekOpNaam(odMappen.map((m) => ({ id: m.id, displayName: m.name })), [
+    [eerste.mail.subject, ...eerste.geanalyseerd.map((b) => b.naam)],
+    [zonderGeschiedenis(eerste.mail.body?.content || "")],
+  ], config);
+  if (odBest) {
+    $("odMap").value = odBest.teamId;
+    $("bestemmingReden").textContent = "OneDrive-map voorgesteld: " + odBest.reden;
+  } else {
+    $("bestemmingReden").textContent = $("odMap").value ? "OneDrive: laatst gebruikte map." : "Kies een map in je OneDrive.";
+  }
 }
 
-function leesVorigeSp() {
-  try { return JSON.parse(localStorage.getItem("teamsArchief.vorigeSp") || "null"); } catch { return null; }
-}
-function bewaarVorigeSp() {
-  try { localStorage.setItem("teamsArchief.vorigeSp", JSON.stringify({ siteId: $("site").value, driveId: $("bibliotheek").value })); } catch {}
+function bewaarVorigeOd() {
+  try { localStorage.setItem("teamsArchief.vorigeOd", $("odMap").value); } catch {}
 }
 
 async function laadMappen() {
@@ -338,20 +337,8 @@ async function laadMail() {
       ? `Geen team gevonden voor ${eerste.voorstel.mail.projectnummer} — kies zelf.`
       : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
   }
-  if (modus === "sharepoint" && sites) {
-    const spBest = zoekOpNaam(sites, [
-      [eerste.mail.subject, ...eerste.geanalyseerd.map((b) => b.naam)],
-      [zonderGeschiedenis(eerste.mail.body?.content || "")],
-    ], config);
-    if (spBest) {
-      await kiesSite(spBest.teamId, null);
-      $("bestemmingReden").textContent = "SharePoint-site voorgesteld: " + spBest.reden;
-    } else {
-      $("bestemmingReden").textContent = keuzeCompleet()
-        ? "SharePoint: laatst gebruikte site en bibliotheek."
-        : "Kies een SharePoint-site en bibliotheek.";
-    }
-  }
+  huidig.eerste = eerste;
+  if (modus === "onedrive") await stelOdMapVoor();
   const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
     ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
   const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
@@ -502,7 +489,7 @@ function geefSubmapDoor(groep) {
 async function opslaan() {
   if (!huidig) return;
   if (!keuzeCompleet()) {
-    status(modus === "teams" ? "Kies eerst een team en kanaal." : "Kies eerst een SharePoint-site en bibliotheek.", true);
+    status(modus === "teams" ? "Kies eerst een team en kanaal." : "OneDrive is nog niet geladen.", true);
     return;
   }
   const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
@@ -514,7 +501,17 @@ async function opslaan() {
     status("Bestemming voorbereiden…");
     const map = await bestemmingsMap();
     const categorieen = [...new Set([config.mailCategorie, ...Object.keys(config.categorieen)])];
-    const kolommen = await g.zorgVoorKolommen(map.driveId, categorieen);
+    let kolommen = null;
+    let kolomFout = "";
+    try {
+      kolommen = await g.zorgVoorKolommen(map.driveId, categorieen);
+    } catch (e) {
+      // bv. geen eigenaar van het team, of OneDrive laat geen kolommen toe: bestanden toch opslaan
+      kolomFout = e.status === 403
+        ? "metadata niet gezet: geen rechten om metadatakolommen aan te maken op deze plek (bij een team: laat een eigenaar één keer opslaan)"
+        : "metadata niet gezet: " + e.message;
+      console.warn("Kolommen aanmaken mislukt", e);
+    }
 
     for (const [n, item] of gekozen.entries()) {
       const q = (s) => item.el.querySelector(s);
@@ -527,6 +524,7 @@ async function opslaan() {
         const mapId = await g.zorgVoorMap(map.driveId, map.itemId, leesSubmap(item.el));
         const bestand = await g.upload(map.driveId, mapId, naam, buffer);
         try {
+          if (!kolommen) throw new Error(kolomFout);
           await g.zetMetadata(map.driveId, bestand.id, kolommen, {
             documenttype: item.types,
             projectnummer: q(".projectnummer").value.trim(),
@@ -536,14 +534,14 @@ async function opslaan() {
           });
           verslag.push({ ok: true, item, naam: bestand.name, url: bestand.webUrl, map: leesSubmap(item.el) });
         } catch (e) {
-          verslag.push({ ok: false, item, naam: bestand.name, url: bestand.webUrl, fout: "opgeslagen, maar metadata niet gezet: " + e.message });
+          verslag.push({ ok: false, item, naam: bestand.name, url: bestand.webUrl, fout: "opgeslagen, maar " + (kolommen ? "metadata niet gezet: " + e.message : kolomFout) });
         }
       } catch (e) {
         verslag.push({ ok: false, item, naam, fout: e.message });
       }
     }
     if (modus === "teams") bewaarVorige($("team").value, $("kanaal").value);
-    else bewaarVorigeSp();
+    else bewaarVorigeOd();
   } finally {
     $("opslaan").disabled = false;
   }
@@ -553,8 +551,9 @@ async function opslaan() {
     `${v.map ? ` <span class="reden">(${esc(v.map)})</span>` : ""}${v.fout ? " — " + esc(v.fout) : ""}</li>`
   ).join("") + "</ul>";
 
-  const fouten = verslag.filter((v) => !v.ok);
-  const goed = verslag.filter((v) => v.ok);
+  // "Opgeslagen maar zonder metadata" telt als opgeslagen (opnieuw opslaan zou een dubbel bestand geven)
+  const fouten = verslag.filter((v) => !v.url);
+  const goed = verslag.filter((v) => v.url);
   const label = bestemmingsLabel();
 
   if (!fouten.length) {
@@ -577,6 +576,8 @@ function toonKlaar(goed, label, lijst) {
   $("resultaat").innerHTML = "";
   huidig = null;
   $("klaarTitel").textContent = goed.length === 1 ? "1 bestand opgeslagen" : `${goed.length} bestanden opgeslagen`;
+  const zonderMeta = goed.filter((v) => !v.ok).length;
+  if (zonderMeta) $("klaarTitel").textContent += ` (${zonderMeta} zonder metadata)`;
   $("klaarBestemming").textContent = `in ${label}`;
   $("klaarLijst").innerHTML = lijst(goed);
   $("klaar").hidden = false;

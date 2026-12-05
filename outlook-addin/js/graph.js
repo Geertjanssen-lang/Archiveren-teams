@@ -98,42 +98,27 @@ export async function kanaalMap(teamId, kanaalId) {
   return { driveId: f.parentReference.driveId, itemId: f.id, webUrl: f.webUrl };
 }
 
-// ---------- SharePoint-sites (ook zonder team) ----------
+// ---------- OneDrive van de gebruiker ----------
 
-const SYSTEEMBIBLIOTHEKEN = /^(site assets|siteactiva|style library|stijlbibliotheek|form templates|formuliersjablonen|preservation hold library|bibliotheek voor bewaarde items|teams wiki data|teams-wikigegevens)$/i;
-
-/** Alle SharePoint-sites waar de gebruiker toegang toe heeft (zonder persoonlijke OneDrives). */
-export async function sharepointSites() {
-  const s = await alles("/sites?search=*&$select=id,displayName,name,webUrl&$top=200");
-  return s
-    .filter((x) => x.webUrl && !/-my\.sharepoint\.com/i.test(x.webUrl) && !/\/personal\//i.test(x.webUrl))
-    .map((x) => ({ id: x.id, displayName: x.displayName || x.name || x.webUrl, webUrl: x.webUrl }));
+export async function mijnOneDrive() {
+  const r = await verzoek("/me/drive/root?$select=id,webUrl,parentReference");
+  return { driveId: r.parentReference.driveId, itemId: r.id, webUrl: r.webUrl };
 }
 
-/** Documentbibliotheken van een site (zonder systeembibliotheken). */
-export async function bibliotheken(siteId) {
-  const d = await alles(`/sites/${siteId}/drives?$select=id,name,driveType,webUrl`);
-  return d.filter((x) => x.driveType === "documentLibrary" && !SYSTEEMBIBLIOTHEKEN.test(x.name));
-}
-
-export async function bibliotheekRoot(driveId) {
-  const r = await verzoek(`/drives/${driveId}/root?$select=id,webUrl`);
-  return { driveId, itemId: r.id, webUrl: r.webUrl };
+/** Mappen direct onder een map: [{id, name}] */
+export async function mappenIn(driveId, itemId) {
+  const k = await alles(`/drives/${driveId}/items/${itemId}/children?$select=id,name,folder&$top=200`);
+  return k.filter((x) => x.folder).map((x) => ({ id: x.id, name: x.name })).sort((a, b) => a.name.localeCompare(b.name, "nl"));
 }
 
 /** Submappen van een kanaalmap, tot 2 niveaus diep, als paden ("Offertes", "Offertes/2026"). */
 export async function submappen(driveId, mapId, diepte = 2, voorvoegsel = "") {
   const kinderen = await alles(`/drives/${driveId}/items/${mapId}/children?$select=id,name,folder&$top=200`);
   const mappen = kinderen.filter((k) => k.folder).sort((a, b) => a.name.localeCompare(b.name, "nl"));
-  const paden = [];
-  for (const m of mappen) {
-    const pad = voorvoegsel + m.name;
-    paden.push(pad);
-    if (diepte > 1 && m.folder.childCount > 0) {
-      paden.push(...(await submappen(driveId, m.id, diepte - 1, pad + "/")));
-    }
-  }
-  return paden;
+  // Onderliggende mappen parallel ophalen (sneller bij veel mappen)
+  const onder = await Promise.all(mappen.map((m) =>
+    diepte > 1 && m.folder.childCount > 0 ? submappen(driveId, m.id, diepte - 1, voorvoegsel + m.name + "/") : []));
+  return mappen.flatMap((m, i) => [voorvoegsel + m.name, ...onder[i]]);
 }
 
 // ---------- Kolommen in de documentbibliotheek ----------
