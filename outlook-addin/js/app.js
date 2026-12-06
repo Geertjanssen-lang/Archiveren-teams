@@ -1,9 +1,9 @@
-export const VERSIE = "1.9.0";
+export const VERSIE = "1.7.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
 const g = await import("./graph.js" + V);
-const { stelMetadataVoor, stelBestemmingVoor, stelSubmapVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis, zoekOpNaam } = await import("./classify.js" + V);
+const { stelMetadataVoor, stelBestemmingVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis, zoekOpNaam } = await import("./classify.js" + V);
 const { haalTekst, extensieVan } = await import("./extract.js" + V);
 
 const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
@@ -21,15 +21,7 @@ function status(tekst, fout = false) {
   $("status").classList.toggle("fout", fout);
 }
 
-// Sleepvenster (drop.html, buiten Outlook) of paneel in Outlook?
-const SLEEPMODUS = document.documentElement.dataset.modus === "sleep";
-if (SLEEPMODUS) start().catch(toonFout);
-else Office.onReady(() => start().catch(toonFout));
-
-// Het Windows-venster rond drop.html laten weten hoe groot het moet zijn
-function meldGrootte(grootte) {
-  try { window.chrome?.webview?.postMessage("grootte:" + grootte); } catch {}
-}
+Office.onReady(() => start().catch(toonFout));
 
 function toonFout(e) {
   console.error(e);
@@ -79,15 +71,10 @@ async function start() {
   status("Configuratie laden…");
   config = await (await fetch("config.json", { cache: "no-store" })).json();
 
-  if (SLEEPMODUS) {
-    status("Aanmelden…");
-    await g.initAuth(config.clientId, config.tenantId, undefined, { inOutlook: false });
-  } else {
-    if (!Office.context.requirements.isSetSupported("NestedAppAuth", "1.1")) {
-      throw new Error("Deze Outlook-versie ondersteunt de aanmelding niet. Werk Outlook bij of gebruik de nieuwe Outlook / Outlook op het web.");
-    }
-    await g.initAuth(config.clientId, config.tenantId, Office.context.mailbox.userProfile.emailAddress);
+  if (!Office.context.requirements.isSetSupported("NestedAppAuth", "1.1")) {
+    throw new Error("Deze Outlook-versie ondersteunt de aanmelding niet. Werk Outlook bij of gebruik de nieuwe Outlook / Outlook op het web.");
   }
+  await g.initAuth(config.clientId, config.tenantId, Office.context.mailbox.userProfile.emailAddress);
 
   status("Teams ophalen…");
   teams = (await g.mijnTeams()).sort((a, b) => a.displayName.localeCompare(b.displayName, "nl"));
@@ -118,20 +105,6 @@ async function start() {
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
   $("lijstOnderaannemers").innerHTML = (config.onderaannemers || []).map((o) => `<option value="${esc(o.naam)}">`).join("");
-
-  if (SLEEPMODUS) {
-    richtSleepvensterIn();
-    $("inhoud").hidden = false;
-    toonSleepzone();
-    return;
-  }
-
-  // Zoeken in het archief: opent de zoekpagina in een browservenster, met het projectnummer van de mail
-  $("zoeken")?.addEventListener("click", () => {
-    const project = huidig?.items?.[0]?.el.querySelector(".projectnummer").value.trim() || "";
-    const url = new URL("zoeken.html", location.href).href.split("?")[0] + (project ? "?project=" + encodeURIComponent(project) : "");
-    try { Office.context.ui.openBrowserWindow(url); } catch { window.open(url, "_blank"); }
-  });
 
   // Bij een vastgezet paneel: nieuwe mail geselecteerd → opnieuw analyseren
   // Beide gebeurtenissen kunnen tegelijk komen: even wachten en dan één keer laden
@@ -260,11 +233,7 @@ function bewaarVorigeOd() {
 async function laadMappen() {
   const mijn = ++mappenTeller;
   const items = huidig?.items || [];
-  // Huidige keuze bewaren; automatische voorstellen opnieuw berekenen (hangen af van Teams/OneDrive)
-  const keuzes = new Map(items.map((it) => {
-    const auto = it.werkMapVoorstelBij?.({ tekenen: false });
-    return [it, auto ?? leesSubmap(it.el)];
-  }));
+  const keuzes = new Map(items.map((it) => [it, leesSubmap(it.el)])); // huidige keuze bewaren
   mappen = [];
   if (keuzeCompleet()) {
     zetMapLaden(true);
@@ -395,21 +364,10 @@ async function laadMail() {
   const best = [...tel.values()].sort((x, y) => y.n - x.n)[0]?.b;
   const eerste = analyses[0];
 
-  await pasBestemmingToe(best, eerste.voorstel.mail.projectnummer,
-    tel.size > 1 ? " · let op: niet alle mails wijzen naar hetzelfde team" : "");
-  huidig.eerste = eerste;
-  if (modus === "onedrive") await stelOdMapVoor();
-  const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
-    ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
-  const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
-  status((analyses.length > 1 ? `${analyses.length} e-mails klaar om op te slaan.` : "Klaar om op te slaan.") +
-    " Controleer de voorstellen." + oa + meer, teVeel);
-}
-
-async function pasBestemmingToe(best, projectnummer, extra = "") {
   if (best) {
     await kiesTeam(best.teamId, best.kanaalId);
-    $("bestemmingReden").textContent = "Voorgesteld: " + best.reden + extra;
+    const verschillend = tel.size > 1 ? " · let op: niet alle mails wijzen naar hetzelfde team" : "";
+    $("bestemmingReden").textContent = "Voorgesteld: " + best.reden + verschillend;
     // Team op naam gevonden maar geen projectnummer: nummer uit team-/kanaalnaam overnemen
     const team = teams.find((t) => t.id === best.teamId);
     const kanaal = (team?.kanalen || []).find((k) => k.id === best.kanaalId);
@@ -422,107 +380,17 @@ async function pasBestemmingToe(best, projectnummer, extra = "") {
     }
   } else {
     await kiesTeam("", null);
-    $("bestemmingReden").textContent = projectnummer
-      ? `Geen team gevonden voor ${projectnummer} — kies zelf.`
+    $("bestemmingReden").textContent = eerste.voorstel.mail.projectnummer
+      ? `Geen team gevonden voor ${eerste.voorstel.mail.projectnummer} — kies zelf.`
       : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
   }
-}
-
-// ---------- Sleepvenster: bestanden in plaats van een mail ----------
-
-let klaarTimer;
-
-function richtSleepvensterIn() {
-  // Overal in het venster mag je loslaten
-  let teller = 0;
-  document.addEventListener("dragenter", (e) => { e.preventDefault(); teller++; document.body.classList.add("sleept"); });
-  document.addEventListener("dragleave", () => { if (--teller <= 0) { teller = 0; document.body.classList.remove("sleept"); } });
-  document.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
-  document.addEventListener("drop", (e) => {
-    e.preventDefault();
-    teller = 0;
-    document.body.classList.remove("sleept");
-    const bestanden = [...(e.dataTransfer?.files || [])];
-    if (!bestanden.length) {
-      status("Dit kon niet als bestand gelezen worden. Een mail uit de nieuwe Outlook archiveer je met de knop 'Naar Teams' in Outlook.", true);
-      return;
-    }
-    laadBestanden(bestanden).catch(toonFout);
-  });
-  $("kiesBestanden").addEventListener("change", (e) => {
-    const bestanden = [...e.target.files];
-    e.target.value = "";
-    if (bestanden.length) laadBestanden(bestanden).catch(toonFout);
-  });
-  $("annuleren").hidden = false;
-  $("annuleren").addEventListener("click", () => toonSleepzone());
-}
-
-function toonSleepzone(laatste = "") {
-  clearTimeout(klaarTimer);
-  laadTeller++;
-  huidig = null;
-  $("items").innerHTML = "";
-  $("resultaat").innerHTML = "";
-  $("formulier").hidden = true;
-  $("klaar").hidden = true;
-  $("sleepzone").hidden = false;
-  if (laatste) $("laatste").textContent = laatste;
-  status(laatste ? "Klaar voor de volgende bestanden." : "Sleep bestanden in dit venster.");
-  meldGrootte("klein");
-}
-
-async function laadBestanden(lijst) {
-  clearTimeout(klaarTimer);
-  const mijnLading = ++laadTeller;
-  const nieuw = !huidig || !$("klaar").hidden || !$("sleepzone").hidden;
-  if (nieuw) {
-    huidig = { items: [], groepen: [{ restId: null, mailItem: null, bijlagen: [] }], eerste: null };
-    $("items").innerHTML = "";
-    $("resultaat").innerHTML = "";
-  }
-  $("sleepzone").hidden = true;
-  $("klaar").hidden = true;
-  $("formulier").hidden = false;
-  meldGrootte("groot");
-
-  const geanalyseerd = [];
-  for (const [n, f] of lijst.entries()) {
-    status(`Bestand ${n + 1}/${lijst.length} lezen en analyseren…`);
-    const buffer = await f.arrayBuffer();
-    const res = { naam: f.name, extensie: extensieVan(f.name), grootte: f.size, inhoud: "", grootFormaat: false, buffer };
-    if (f.size <= MAX_ANALYSE) Object.assign(res, await haalTekst(f.name, buffer));
-    res.buffer = buffer;
-    geanalyseerd.push(res);
-    if (mijnLading !== laadTeller) return;
-  }
-
-  const voorstel = stelMetadataVoor({ onderwerp: "", inhoud: "", afzenderEmail: "" }, geanalyseerd, config, bekendeCodes);
-  const groep = huidig.groepen[0];
-  geanalyseerd.forEach((b, i) => {
-    const it = maakItem({
-      soort: "bestand", bron: b, groep, naam: veiligeBestandsnaam(b.naam), aan: true,
-      voorstel: voorstel.bijlagen[i], gemeen: { afzender: "", ontvangen: null },
-    });
-    groep.bijlagen.push(it);
-    huidig.items.push(it);
-  });
-
-  // Bestemming enkel voorstellen bij de eerste lading; latere bestanden komen erbij
-  if (!huidig.eerste) {
-    const projectnummer = voorstel.mail.projectnummer;
-    const best = stelBestemmingVoor(projectnummer, teams, [
-      geanalyseerd.map((b) => b.naam),
-      [geanalyseerd.map((b) => (b.inhoud || "").slice(0, 3000)).join(" ")],
-    ], config);
-    await pasBestemmingToe(best, projectnummer);
-    huidig.eerste = { mail: { subject: geanalyseerd.map((b) => b.naam).join(" "), body: { content: "" } }, geanalyseerd };
-    if (modus === "onedrive") await stelOdMapVoor();
-  } else {
-    for (const it of groep.bijlagen) vulSubmapKeuze(it.el, leesSubmap(it.el));
-    await laadMappen();
-  }
-  status(`${groep.bijlagen.length} bestand(en) klaar om op te slaan. Controleer de voorstellen.`);
+  huidig.eerste = eerste;
+  if (modus === "onedrive") await stelOdMapVoor();
+  const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
+    ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
+  const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
+  status((analyses.length > 1 ? `${analyses.length} e-mails klaar om op te slaan.` : "Klaar om op te slaan.") +
+    " Controleer de voorstellen." + oa + meer, teVeel);
 }
 
 function toonMailGroep(a, n, totaal) {
@@ -585,49 +453,34 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   const types = [...(voorstel.documenttype || [])];
   const q = (s) => el.querySelector(s);
 
-  q(".icoon").textContent = soort === "mail" ? "✉️" : soort === "bestand" ? "📄" : "📎";
+  q(".icoon").textContent = soort === "mail" ? "✉️" : "📎";
   q(".bestandsnaam").value = naam;
   q(".aan").checked = aan;
   el.classList.toggle("uit", !aan);
   q(".aan").addEventListener("change", () => el.classList.toggle("uit", !q(".aan").checked));
   q(".projectnummer").value = voorstel.projectnummer || "";
   q(".onderaannemer").value = voorstel.onderaannemer || "";
-  // Submap: voorstel uit de lijst config.submappen (documenttype → submap, volgorde = voorrang).
-  // Enkel bij opslaan in Teams (de genummerde projectmappen). Volgt de documenttypes, tot je zelf een map kiest.
-  let mapZelfGekozen = false;
-  const werkMapVoorstelBij = ({ tekenen = true } = {}) => {
-    if (mapZelfGekozen) return null;
-    const voorstelMap = modus === "teams" ? stelSubmapVoor(types, config) : "";
-    q(".submapKeuze").dataset.voorstel = voorstelMap;
-    q(".submapKeuze").dataset.auto = voorstelMap;
-    if (tekenen) vulSubmapKeuze(el, voorstelMap);
-    q(".submapReden").textContent = voorstelMap ? "automatisch op basis van documenttype" : "";
-    return voorstelMap;
-  };
-  werkMapVoorstelBij();
+  // Submap: voorstel uit config.submappen; keuzelijst wordt gevuld zodra het kanaal gekend is
+  const voorstelMap = (config.submappen || {})[types.find((t) => t !== config.mailCategorie)] || "";
+  q(".submapKeuze").dataset.voorstel = voorstelMap;
+  vulSubmapKeuze(el, voorstelMap);
   q(".submapKeuze").addEventListener("change", () => {
-    mapZelfGekozen = true;
-    q(".submapReden").textContent = "zelf gekozen";
     const nieuw = q(".submapKeuze").value === NIEUW;
     q(".nieuweMap").hidden = !nieuw;
     if (nieuw) q(".nieuweMap").focus();
     if (soort === "bijlage") item.mapHandmatig = true; // zelf gekozen: niet meer overschrijven
-    else if (soort === "mail") { if (!nieuw) geefSubmapDoor(groep); }
-    else { item.mapHandmatig = true; if (!nieuw) geefSubmapDoorVanBestand(item); }
+    else if (!nieuw) geefSubmapDoor(groep);
   });
   // Nieuwe mapnaam bij de mail: ook doorgeven aan de bijlagen
   q(".nieuweMap").addEventListener("input", () => {
-    mapZelfGekozen = true;
     if (soort === "bijlage") item.mapHandmatig = true;
-    else if (soort === "mail") geefSubmapDoor(groep);
-    else { item.mapHandmatig = true; geefSubmapDoorVanBestand(item); }
+    else geefSubmapDoor(groep);
   });
   q(".reden").textContent =
     (voorstel.redenen?.length ? "Herkend: " + voorstel.redenen.join(" · ") : "") +
     (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "");
 
   const tekenChips = () => {
-    werkMapVoorstelBij();
     q(".chips").innerHTML = "";
     for (const t of types) {
       const chip = document.createElement("span");
@@ -651,8 +504,8 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   q(".nieuwType").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); voegTypeToe(); } });
   tekenChips();
 
-  const item = { soort, bron, el, types, gemeen, restId, groep, mapHandmatig: false, werkMapVoorstelBij };
-  if (soort === "mail" || !groep?.mailItem) {
+  const item = { soort, bron, el, types, gemeen, restId, groep, mapHandmatig: false };
+  if (soort === "mail") {
     q(".kopieer").remove();
   } else {
     q(".kopieer").addEventListener("click", () => {
@@ -660,21 +513,13 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
       types.splice(0, types.length, ...m.types.filter((t) => t !== config.mailCategorie));
       q(".projectnummer").value = m.el.querySelector(".projectnummer").value;
       q(".onderaannemer").value = m.el.querySelector(".onderaannemer").value;
+      vulSubmapKeuze(el, leesSubmap(m.el));
       item.mapHandmatig = false;
-      mapZelfGekozen = false;
-      tekenChips(); // submap volgt de overgenomen types
+      tekenChips();
     });
   }
   (doel || $("items")).appendChild(el);
   return item;
-}
-
-// Sleepvenster: de submap die je bij een bestand kiest, geldt ook voor de bestanden die je nog niet zelf aanpaste
-function geefSubmapDoorVanBestand(bron) {
-  const waarde = leesSubmap(bron.el);
-  for (const b of bron.groep?.bijlagen || []) {
-    if (b !== bron && !b.mapHandmatig) vulSubmapKeuze(b.el, waarde);
-  }
 }
 
 // Submap van de mail overnemen in de bijlagen van dezelfde mail (behalve die je zelf aanpaste)
@@ -784,11 +629,6 @@ function toonKlaar(goed, label, lijst) {
   $("klaarLijst").innerHTML = lijst(goed);
   $("klaar").hidden = false;
   status("Klaar.");
-  if (SLEEPMODUS) {
-    $("klaar").querySelector("p.reden").textContent = "Sleep nieuwe bestanden in dit venster.";
-    const samenvatting = `✓ Laatst: ${$("klaarTitel").textContent} in ${label}`;
-    klaarTimer = setTimeout(() => toonSleepzone(samenvatting), 6000);
-  }
 }
 
 function toonFormulier() {
