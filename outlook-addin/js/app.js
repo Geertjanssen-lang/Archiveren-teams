@@ -1,4 +1,4 @@
-export const VERSIE = "1.9.2";
+export const VERSIE = "1.9.3";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -170,6 +170,7 @@ async function kiesTeam(teamId, kanaalId) {
 // ---------- Submappen van het gekozen kanaal ----------
 
 const NIEUW = "__nieuw__";
+const DIEPTE_SUBMAPPEN = 8; // tot op welk niveau submappen getoond worden (praktisch: tot op het laagste niveau)
 const kanaalMapCache = new Map();
 let mappen = [];
 let mappenTeller = 0;
@@ -270,7 +271,7 @@ async function laadMappen() {
     zetMapLaden(true);
     try {
       const map = await bestemmingsMap();
-      const paden = await g.submappen(map.driveId, map.itemId);
+      const paden = await g.submappen(map.driveId, map.itemId, DIEPTE_SUBMAPPEN);
       if (mijn !== mappenTeller) return; // intussen ander kanaal gekozen
       mappen = paden;
     } catch (e) {
@@ -294,7 +295,12 @@ function vulSubmapKeuze(el, gewenst) {
   const waarde = (gewenst || "").trim().replace(/^\/+|\/+$/g, "");
   sel.innerHTML =
     `<option value="">(rechtstreeks in kanaalmap)</option>` +
-    mappen.map((p) => `<option value="${esc(p)}">${esc(p.split("/").length > 1 ? "   └ " + p.split("/").pop() : p)}</option>`).join("") +
+    mappen.map((p) => {
+      // Inspringen per niveau, zodat de mapstructuur zichtbaar blijft
+      const delen = p.split("/");
+      const label = delen.length > 1 ? "   ".repeat(delen.length - 1) + "└ " + delen[delen.length - 1] : p;
+      return `<option value="${esc(p)}" title="${esc(p)}">${esc(label)}</option>`;
+    }).join("") +
     `<option value="${NIEUW}">+ Nieuwe map…</option>`;
   const bestaand = mappen.find((p) => p.toLowerCase() === waarde.toLowerCase());
   if (!waarde) { sel.value = ""; invoer.hidden = true; }
