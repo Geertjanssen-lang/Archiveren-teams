@@ -1,4 +1,4 @@
-export const VERSIE = "1.9.1";
+export const VERSIE = "1.9.2";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -442,7 +442,10 @@ function richtSleepvensterIn() {
   let teller = 0;
   document.addEventListener("dragenter", (e) => { e.preventDefault(); teller++; document.body.classList.add("sleept"); });
   document.addEventListener("dragleave", () => { if (--teller <= 0) { teller = 0; document.body.classList.remove("sleept"); } });
-  document.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; });
+  // Outlook laat een mail vaak enkel "verplaatsen" toe (effectAllowed = "move"). Vraagt het venster dan
+  // "kopiëren", dan weigert Windows het loslaten (verbodsteken). Daarom het effect kiezen dat de bron toelaat.
+  // Er wordt niets verplaatst of verwijderd in Outlook: het venster leest enkel de gegevens.
+  document.addEventListener("dragover", (e) => { e.preventDefault(); e.dataTransfer.dropEffect = sleepEffect(e.dataTransfer); });
   document.addEventListener("drop", (e) => {
     e.preventDefault();
     teller = 0;
@@ -452,7 +455,8 @@ function richtSleepvensterIn() {
       // Nieuwe Outlook / Outlook op het web: geen bestand, wel de ID's van de mail of bijlage
       const outlook = leesOutlookSleep(e.dataTransfer);
       if (outlook) { verwerkOutlookSleep(outlook).catch(toonFout); return; }
-      status("Dit kon niet gelezen worden. Sleep een bestand, een mail of een bijlage uit Outlook.", true);
+      const soorten = [...(e.dataTransfer?.types || [])].join(", ") || "geen";
+      status(`Dit kon niet gelezen worden. Sleep een bestand, een mail of een bijlage uit Outlook. (ontvangen: ${soorten})`, true);
       return;
     }
     laadBestanden(bestanden).catch(toonFout);
@@ -470,18 +474,40 @@ function richtSleepvensterIn() {
 //  - mail(s):  type "maillistrow" met itemIds
 //  - bijlage:  type "attachment" met attachmentItemId en de ID van de mail (sourceItemIds)
 // Die ID's zijn Exchange-ID's; Microsoft Graph aanvaardt ze na omzetting naar "URL-veilige" tekens.
+function sleepEffect(dt) {
+  const toegelaten = (dt?.effectAllowed || "all").toLowerCase();
+  if (toegelaten === "all" || toegelaten === "uninitialized" || toegelaten.includes("copy")) return "copy";
+  if (toegelaten.includes("link")) return "link";
+  if (toegelaten.includes("move")) return "move";
+  return "copy";
+}
+
+// Leest alle meegegeven gegevens (niet enkel de gekende namen), zodat het blijft werken als Outlook
+// de naam van een gegevenstype wijzigt (bv. bij slepen vanuit het leesvenster of een geopende mail).
 function leesOutlookSleep(dt) {
   if (!dt) return null;
-  const lees = (t) => { try { const v = dt.getData(t); return v ? JSON.parse(v) : null; } catch { return null; } };
-  const rij = lees("maillistrow");
-  if (rij) {
-    return { soort: "mail", ids: (rij.latestItemIds?.length ? rij.latestItemIds : rij.itemIds) || [],
-      postbus: rij.mailboxInfos?.[0]?.mailboxSmtpAddress || "" };
+  const pakketten = [];
+  for (const t of dt.types || []) {
+    if (t === "Files") continue;
+    let v = "";
+    try { v = dt.getData(t); } catch { v = ""; }
+    if (!v || !/^\s*[\[{]/.test(v)) continue;
+    try { pakketten.push({ type: t, data: JSON.parse(v) }); } catch { /* geen JSON */ }
   }
-  const bijl = lees("attachment");
-  if (bijl) {
-    return { soort: "bijlage", bestanden: bijl.attachmentFiles || [], mailIds: bijl.sourceItemIds || [],
-      postbus: bijl.mailboxInfos?.[0]?.mailboxSmtpAddress || "" };
+  const postbusVan = (d) => d?.mailboxInfos?.[0]?.mailboxSmtpAddress || d?.mailboxInfo?.mailboxSmtpAddress || "";
+
+  // Eerst bijlagen (een bijlage-pakket bevat ook de ID van de mail, dus die volgorde is belangrijk)
+  for (const { data } of pakketten) {
+    const d = Array.isArray(data) ? data[0] : data;
+    const bestanden = d?.attachmentFiles || (d?.attachmentItemId ? [d] : null);
+    if (bestanden?.length) {
+      return { soort: "bijlage", bestanden, mailIds: d.sourceItemIds || (d.sourceItemId ? [d.sourceItemId] : []), postbus: postbusVan(d) };
+    }
+  }
+  for (const { data } of pakketten) {
+    const d = Array.isArray(data) ? data[0] : data;
+    const ids = (d?.latestItemIds?.length ? d.latestItemIds : d?.itemIds) || (d?.itemId ? [d.itemId] : null);
+    if (ids?.length) return { soort: "mail", ids, postbus: postbusVan(d) };
   }
   return null;
 }
@@ -489,11 +515,22 @@ function leesOutlookSleep(dt) {
 const naarRestId = (id) => (id || "").replace(/\//g, "-").replace(/\+/g, "_");
 
 async function verwerkOutlookSleep(o) {
+  // Aanmeldnaam en e-mailadres kunnen verschillen (alias); enkel bij een fout melden dat het om een andere postbus gaat
   const ik = (g.aangemeldAls?.() || "").toLowerCase();
-  if (o.postbus && ik && o.postbus.toLowerCase() !== ik) {
-    throw new Error(`Dit komt uit een andere postbus (${o.postbus}). Gedeelde postbussen worden (nog) niet ondersteund.`);
+  const anderePostbus = o.postbus && ik && o.postbus.toLowerCase() !== ik;
+  try {
+    return await verwerkOutlookSleepIntern(o);
+  } catch (e) {
+    if (anderePostbus) {
+      throw new Error(`Kon dit niet ophalen uit de postbus ${o.postbus}. Gedeelde postbussen worden (nog) niet ondersteund. (${e.message || e})`);
+    }
+    throw e;
   }
+}
+
+async function verwerkOutlookSleepIntern(o) {
   if (o.soort === "bijlage") {
+    if (!o.mailIds.length) throw new Error("De mail van deze bijlage werd niet gevonden. Sleep de mail zelf in het venster.");
     const mailId = naarRestId(o.mailIds[0]);
     const bestanden = [];
     for (const [n, b] of o.bestanden.entries()) {
