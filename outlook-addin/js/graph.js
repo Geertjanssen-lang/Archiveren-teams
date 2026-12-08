@@ -128,6 +128,18 @@ export async function kanaalMap(teamId, kanaalId) {
   return { driveId: f.parentReference.driveId, itemId: f.id, webUrl: f.webUrl };
 }
 
+/**
+ * Kanaalmap als Teams die nog niet gekoppeld heeft (nieuw team: tabblad "Bestanden" nog nooit geopend).
+ * Zoekt in de documentbibliotheek van het team de map met de naam van het kanaal en maakt ze aan als ze ontbreekt.
+ * Zo werkt Teams later met dezelfde map verder.
+ */
+export async function kanaalMapViaBibliotheek(teamId, kanaalNaam) {
+  const drive = await verzoek(`/groups/${teamId}/drive?$select=id`);
+  const mapId = await zorgVoorMap(drive.id, "root", kanaalNaam);
+  const m = await verzoek(`/drives/${drive.id}/items/${mapId}?$select=id,webUrl`);
+  return { driveId: drive.id, itemId: m.id, webUrl: m.webUrl };
+}
+
 // ---------- OneDrive van de gebruiker ----------
 
 export async function mijnOneDrive() {
@@ -140,27 +152,35 @@ async function gedeeldeMappenViaZoeken(mijnWebUrl) {
   const m = /^(https:\/\/[^/]+-my\.sharepoint\.com)(\/personal\/[^/]+)/i.exec(mijnWebUrl || "");
   if (!m) return [];
   const [, host, mijnPad] = m;
-  const body = {
-    requests: [{
-      entityTypes: ["driveItem"],
-      query: { queryString: `IsContainer:true path:"${host}/personal/"` },
-      from: 0,
-      size: 300,
-    }],
-  };
-  const r = await verzoek("/search/query", { method: "POST", body });
-  const hits = (r.value?.[0]?.hitsContainers || []).flatMap((c) => c.hits || []);
+  // Eigen OneDrive uitsluiten, anders vullen je eigen mappen alle zoekresultaten en zie je geen gedeelde mappen
+  const kql = `IsContainer:true path:"${host}/personal/" -path:"${host}${mijnPad}"`;
+  const hits = [];
+  for (let van = 0; van < 1000; van += 200) {
+    const r = await verzoek("/search/query", {
+      method: "POST",
+      body: { requests: [{ entityTypes: ["driveItem"], query: { queryString: kql }, from: van, size: 200 }] },
+    });
+    const c = r.value?.[0]?.hitsContainers?.[0] || {};
+    hits.push(...(c.hits || []));
+    if (!c.moreResultsAvailable || !(c.hits || []).length) break;
+  }
+  const uniek = new Set();
   const mappen = hits
     .map((h) => h.resource)
-    .filter((x) => x?.webUrl && x.parentReference?.driveId && !x.webUrl.toLowerCase().startsWith((host + mijnPad).toLowerCase()));
+    .filter((x) => x?.webUrl && !uniek.has(x.webUrl) && uniek.add(x.webUrl))
+    .filter((x) => x?.webUrl && x.parentReference?.driveId && !/\/Forms\//i.test(x.webUrl) &&
+      !x.webUrl.toLowerCase().startsWith((host + mijnPad).toLowerCase()));
   // Enkel de bovenste gedeelde map tonen, niet elke submap daarin
   const urls = mappen.map((x) => decodeURI(x.webUrl).toLowerCase());
+  const eigenaar = (x) => {
+    const naam = x.createdBy?.user?.displayName;
+    if (naam) return naam;
+    const u = /\/personal\/([^/]+)/i.exec(x.webUrl)?.[1] || "";
+    return u.split("_")[0].replace(/^./, (c) => c.toUpperCase());
+  };
   return mappen
     .filter((x, i) => !urls.some((u, j) => j !== i && urls[i].startsWith(u + "/")))
-    .map((x) => ({
-      driveId: x.parentReference.driveId, id: x.id, name: x.name, soort: "metmij",
-      door: x.createdBy?.user?.displayName || x.lastModifiedBy?.user?.displayName || "",
-    }));
+    .map((x) => ({ driveId: x.parentReference.driveId, id: x.id, name: x.name, soort: "metmij", door: eigenaar(x) }));
 }
 
 /**

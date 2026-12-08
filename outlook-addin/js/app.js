@@ -1,4 +1,4 @@
-export const VERSIE = "1.9.3";
+export const VERSIE = "1.9.6";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -177,7 +177,22 @@ let mappenTeller = 0;
 
 async function kanaalMapVan(teamId, kanaalId) {
   const sleutel = teamId + "|" + kanaalId;
-  if (!kanaalMapCache.has(sleutel)) kanaalMapCache.set(sleutel, await g.kanaalMap(teamId, kanaalId));
+  if (!kanaalMapCache.has(sleutel)) {
+    try {
+      kanaalMapCache.set(sleutel, await g.kanaalMap(teamId, kanaalId));
+    } catch (e) {
+      // Nieuw team: Teams koppelt de kanaalmap pas als iemand het tabblad "Bestanden" opent.
+      // Dan zelf de map met de naam van het kanaal zoeken (of aanmaken) in de documentbibliotheek van het team.
+      if (e.status !== 404 && !/site isn't available|not available/i.test(e.message || "")) throw e;
+      const kanaal = (await laadKanalen(teamId)).find((k) => k.id === kanaalId);
+      if (!kanaal || (kanaal.membershipType && kanaal.membershipType !== "standard")) {
+        throw new Error("De bestandsopslag van dit kanaal bestaat nog niet. Open in Teams één keer het tabblad " +
+          "'Bestanden' van dit kanaal, wacht een minuut en klik dan opnieuw op Opslaan.");
+      }
+      console.warn("Kanaalmap nog niet gekoppeld in Teams; map zoeken/aanmaken in de documentbibliotheek", e);
+      kanaalMapCache.set(sleutel, await g.kanaalMapViaBibliotheek(teamId, kanaal.displayName));
+    }
+  }
   return kanaalMapCache.get(sleutel);
 }
 
