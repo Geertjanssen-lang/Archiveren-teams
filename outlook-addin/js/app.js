@@ -1,4 +1,4 @@
-export const VERSIE = "1.9.6";
+export const VERSIE = "1.9.7";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -28,11 +28,33 @@ else Office.onReady(() => start().catch(toonFout));
 
 // Het Windows-venster rond drop.html laten weten hoe groot het moet zijn
 function meldGrootte(grootte) {
+  // Klein venster: enkel de sleepzone, zonder titel en statusregel
+  document.documentElement.classList.toggle("compact", grootte === "klein");
   try { window.chrome?.webview?.postMessage("grootte:" + grootte); } catch {}
+}
+
+// Opmaak van het compacte sleepvenster (hier, zodat taskpane.css niet mee moet veranderen)
+if (document.documentElement.dataset.modus === "sleep") {
+  document.head.insertAdjacentHTML("beforeend", `<style>
+    html.compact, html.compact body { height: 100%; overflow: hidden; }
+    html.compact header { display: none; }
+    html.compact main { padding: 4px; height: 100%; }
+    html.compact .sleepzone { height: 100%; margin: 0; padding: 6px 10px; gap: 8px; justify-content: center;
+      flex-wrap: nowrap; position: relative; overflow: hidden; }
+    html.compact .sleeppijl { font-size: 22px; }
+    html.compact .sleeptekst b { font-size: 13px; white-space: nowrap; }
+    html.compact .sleeptekst .reden { white-space: nowrap; }
+    html.compact .sleepzone .kies { display: inline; margin: 0; }
+    html.compact .sleepzone .laatste { position: absolute; left: 8px; right: 8px; bottom: 2px; font-size: 10px;
+      white-space: nowrap; overflow: hidden; text-overflow: ellipsis; text-align: center; }
+    html.compact body.sleept main { outline: none; background: none; }
+    html.compact body.sleept::after { content: none; }
+  </style>`);
 }
 
 function toonFout(e) {
   console.error(e);
+  document.documentElement.classList.remove("compact"); // foutmelding moet zichtbaar zijn
   status("Fout: " + (e.message || e), true);
 }
 
