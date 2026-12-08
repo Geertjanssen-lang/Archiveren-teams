@@ -61,6 +61,9 @@ namespace TeamsArchief
 
         int hoogteKlein;
         int hoogteGroot;
+        int breedteKlein;            // klein venster: enkel de sleepzone
+        int breedteGroot;            // groot venster: het formulier
+        int linksKlein = int.MinValue;
         float schaal = 1f;
         bool groot = false;
         int topKlein = int.MinValue;
@@ -91,15 +94,17 @@ namespace TeamsArchief
             instellingen = Path.Combine(map, "venster.txt");
 
             using (Graphics gr = CreateGraphics()) schaal = gr.DpiX / 96f;
-            hoogteKlein = Px(190);
+            hoogteKlein = Px(100);
             hoogteGroot = Px(720);
+            breedteKlein = Px(250);
+            breedteGroot = Px(400);
 
             Text = Titel;
             TopMost = true;              // altijd boven andere vensters
             MaximizeBox = false;
             ShowInTaskbar = true;
             FormBorderStyle = FormBorderStyle.Sizable;
-            MinimumSize = new Size(Px(280), Px(150));
+            MinimumSize = new Size(Px(180), Px(90));
             StartPosition = FormStartPosition.Manual;
             BackColor = Color.White;
 
@@ -109,7 +114,7 @@ namespace TeamsArchief
                 try { Icon = new Icon(ico); } catch { }
             }
 
-            ClientSize = new Size(Px(360), hoogteKlein);
+            ClientSize = new Size(breedteKlein, hoogteKlein);
             Rectangle werk = Screen.PrimaryScreen.WorkingArea;
             Location = new Point(werk.Right - Width - Px(24), werk.Bottom - Height - Px(24));
             LeesInstellingen();
@@ -178,13 +183,16 @@ namespace TeamsArchief
             if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
             if (nieuwGroot == groot) return;
             Rectangle werk = Screen.FromControl(this).WorkingArea;
-            if (nieuwGroot) topKlein = Top;
+            if (nieuwGroot) { topKlein = Top; linksKlein = Left; }
             groot = nieuwGroot;
 
             int hoogte = groot ? Math.Min(hoogteGroot, werk.Height - Px(40)) : hoogteKlein;
-            ClientSize = new Size(ClientSize.Width, hoogte);
+            int breedte = groot ? Math.Min(breedteGroot, werk.Width - Px(40)) : breedteKlein;
+            ClientSize = new Size(breedte, hoogte);
 
-            if (!groot && topKlein != int.MinValue) Top = topKlein;   // terug naar de oude plaats
+            if (!groot && topKlein != int.MinValue) { Top = topKlein; Left = linksKlein; }   // terug naar de oude plaats
+            if (Right > werk.Right) Left = Math.Max(werk.Left, werk.Right - Width);   // binnen het scherm houden
+            if (Left < werk.Left) Left = werk.Left;
             if (Bottom > werk.Bottom) Top = Math.Max(werk.Top, werk.Bottom - Height); // binnen het scherm houden
             if (Top < werk.Top) Top = werk.Top;
         }
@@ -192,8 +200,8 @@ namespace TeamsArchief
         void OnthoudHoogte()
         {
             if (WindowState != FormWindowState.Normal) return;
-            if (groot) hoogteGroot = ClientSize.Height;
-            else hoogteKlein = ClientSize.Height;
+            if (groot) { hoogteGroot = ClientSize.Height; breedteGroot = ClientSize.Width; }
+            else { hoogteKlein = ClientSize.Height; breedteKlein = ClientSize.Width; }
             BewaarInstellingen();
         }
 
@@ -204,10 +212,23 @@ namespace TeamsArchief
                 if (!File.Exists(instellingen)) return;
                 string[] d = File.ReadAllText(instellingen).Trim().Split(';');
                 if (d.Length < 5) return;
-                int x = int.Parse(d[0]), y = int.Parse(d[1]), b = int.Parse(d[2]);
-                hoogteKlein = Math.Max(Px(150), int.Parse(d[3]));
-                hoogteGroot = Math.Max(Px(300), int.Parse(d[4]));
-                ClientSize = new Size(Math.Max(Px(280), b), hoogteKlein);
+                int x = int.Parse(d[0]), y = int.Parse(d[1]);
+                if (d.Length >= 6)
+                {
+                    // Bewaarde formaten (oudere versies bewaarden een groter venster: die negeren we)
+                    breedteKlein = Math.Max(Px(180), int.Parse(d[2]));
+                    hoogteKlein = Math.Max(Px(90), int.Parse(d[3]));
+                    hoogteGroot = Math.Max(Px(300), int.Parse(d[4]));
+                    breedteGroot = Math.Max(Px(300), int.Parse(d[5]));
+                }
+                ClientSize = new Size(breedteKlein, hoogteKlein);
+                Rectangle werkPlek = Screen.PrimaryScreen.WorkingArea;
+                if (d.Length < 6)
+                {
+                    // Oud, groter venster: rechteronderhoek op dezelfde plaats houden
+                    x += int.Parse(d[2]) - ClientSize.Width;
+                    y += int.Parse(d[3]) - ClientSize.Height;
+                }
                 Rectangle plek = new Rectangle(x, y, Width, Height);
                 foreach (Screen s in Screen.AllScreens)
                 {
@@ -223,8 +244,9 @@ namespace TeamsArchief
             {
                 if (WindowState != FormWindowState.Normal) return;
                 int y = (groot && topKlein != int.MinValue) ? topKlein : Top;
+                int x = (groot && linksKlein != int.MinValue) ? linksKlein : Left;
                 File.WriteAllText(instellingen, string.Join(";", new string[] {
-                    Left.ToString(), y.ToString(), ClientSize.Width.ToString(), hoogteKlein.ToString(), hoogteGroot.ToString() }));
+                    x.ToString(), y.ToString(), breedteKlein.ToString(), hoogteKlein.ToString(), hoogteGroot.ToString(), breedteGroot.ToString() }));
             }
             catch { }
         }
