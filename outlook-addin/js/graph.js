@@ -104,7 +104,7 @@ async function alles(url) {
 
 export async function haalMail(restId) {
   const id = encodeURIComponent(restId);
-  const mail = await verzoek(`/me/messages/${id}?$select=subject,from,receivedDateTime,body,internetMessageId`, {
+  const mail = await verzoek(`/me/messages/${id}?$select=subject,from,receivedDateTime,body,internetMessageId,conversationId`, {
     headers: { Prefer: 'outlook.body-content-type="text"' },
   });
   const bijlagen = await alles(`/me/messages/${id}/attachments?$select=id,name,size,contentType,isInline`);
@@ -413,4 +413,36 @@ export async function zoekBestanden(kql, extraVelden = [], { van = 0, aantal = 2
     };
   });
   return { hits, meer: !!container.moreResultsAvailable, totaal: container.total || hits.length };
+}
+
+// ---------- Mappenboom (laadt één niveau tegelijk) ----------
+
+/** Rechtstreekse submappen van een map: [{id, name, aantal}] (aantal = aantal items erin). */
+export async function mapKinderen(driveId, mapId) {
+  const kinderen = await alles(`/drives/${driveId}/items/${mapId}/children?$select=id,name,folder&$top=200`);
+  return kinderen
+    .filter((k) => k.folder)
+    .map((k) => ({ id: k.id, name: k.name, aantal: k.folder.childCount || 0 }))
+    .sort((a, b) => a.name.localeCompare(b.name, "nl"));
+}
+
+// ---------- Herkenning via eerder gearchiveerde bestanden ----------
+
+/**
+ * Zoekt eerder gearchiveerde mails (.eml) met dit onderwerp, of mappen met een dossiernummer in de naam.
+ * Geeft de ruwe zoekresultaten: [{name, webUrl, driveId, parentId}]
+ */
+export async function zoekInArchief(kql, aantal = 25) {
+  const r = await verzoek("/search/query", {
+    method: "POST",
+    body: { requests: [{ entityTypes: ["driveItem"], query: { queryString: kql }, from: 0, size: aantal,
+      sortProperties: [{ name: "LastModifiedTime", isDescending: true }] }] },
+  });
+  return (r.value?.[0]?.hitsContainers?.[0]?.hits || []).map((h) => h.resource || {}).filter((x) => x.webUrl).map((x) => ({
+    name: x.name || "",
+    webUrl: x.webUrl,
+    driveId: x.parentReference?.driveId || "",
+    parentId: x.parentReference?.id || "",
+    id: x.id || "",
+  }));
 }

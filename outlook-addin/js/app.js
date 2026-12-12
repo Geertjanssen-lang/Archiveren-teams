@@ -1,12 +1,14 @@
-export const VERSIE = "1.9.7";
+export const VERSIE = "2.0.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
 const g = await import("./graph.js" + V);
 const { stelMetadataVoor, stelBestemmingVoor, stelSubmapVoor, veiligeBestandsnaam, zoekProjectnummers, zonderGeschiedenis, zoekOpNaam } = await import("./classify.js" + V);
 const { haalTekst, extensieVan } = await import("./extract.js" + V);
+const { maakBoom } = await import("./boom.js" + V);
+const H = await import("./herken.js" + V);
 
-const MAX_ANALYSE = 30 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen
+const MAX_ANALYSE = 12 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen (downloaden duurt te lang)
 const $ = (id) => document.getElementById(id);
 
 let config;
@@ -32,6 +34,35 @@ function meldGrootte(grootte) {
   document.documentElement.classList.toggle("compact", grootte === "klein");
   try { window.chrome?.webview?.postMessage("grootte:" + grootte); } catch {}
 }
+
+// Opmaak van de mappenboom (hier, zodat taskpane.css niet mee moet veranderen)
+document.head.insertAdjacentHTML("beforeend", `<style>
+  .verborgenKeuze { display: none !important; }
+  select.submapKeuze.verborgen { display: none; }
+  .padKnop { display: flex; width: 100%; text-align: left; gap: 6px; align-items: center; padding: 6px 8px; margin-top: 2px;
+    border: 1px solid var(--rand, #d6d6d6); border-radius: 4px; background: #fff; font: inherit; cursor: pointer; color: inherit; }
+  .padKnop:hover { border-color: var(--accent, #5b5fc7); }
+  .padKnop .pad { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+  .padKnop .wijzig { color: var(--accent, #5b5fc7); font-size: 12px; white-space: nowrap; }
+  .boomPaneel { border: 1px solid var(--rand, #d6d6d6); border-radius: 6px; margin: 4px 0 10px; padding: 6px;
+    max-height: 360px; overflow: auto; background: #fafafa; }
+  .boom ul { list-style: none; margin: 0; padding-left: 14px; }
+  .boom > ul { padding-left: 0; }
+  .boom li[hidden] { display: none; }
+  .boomRij { display: flex; align-items: center; gap: 2px; }
+  .boomPijl { width: 20px; flex: none; border: 0; background: none; cursor: pointer; color: #616161; padding: 2px 0; font-size: 12px; }
+  .boomNaam { border: 0; background: none; text-align: left; padding: 3px 5px; border-radius: 4px; cursor: pointer; font: inherit;
+    color: inherit; flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .boomNaam:hover { background: #ebebf8; }
+  .boomRij.gekozen > .boomNaam { background: #dcdcf5; font-weight: 600; }
+  .boomSub { color: #616161; font-size: 11px; font-weight: 400; }
+  .boomLaden, .boomLeeg { color: #616161; font-size: 12px; padding: 2px 24px; }
+  .boomZoek { position: sticky; top: -6px; z-index: 1; width: 100%; margin-bottom: 6px; padding: 5px 7px; border: 1px solid var(--rand, #d6d6d6); border-radius: 4px; font: inherit; }
+  .nieuweMapRij { display: flex; gap: 6px; margin-top: 6px; border-top: 1px solid var(--rand, #d6d6d6); padding-top: 6px; }
+  .nieuweMapRij input { flex: 1; }
+  .nieuweMapRij button { padding: 4px 10px; }
+  .bezig { color: #616161; font-size: 11px; }
+</style>`);
 
 // Opmaak van het compacte sleepvenster (hier, zodat taskpane.css niet mee moet veranderen)
 if (document.documentElement.dataset.modus === "sleep") {
@@ -81,6 +112,15 @@ function vulSchermAan() {
       `<div id="odKeuze" hidden><label>Map in je OneDrive
          <select id="odMap"><option value="">Mappen laden…</option></select></label></div>`);
   }
+  // Bestemming kiezen via een uitklapbare boom; de oude keuzelijsten blijven verborgen bestaan (ze houden de keuze bij)
+  if (!$("bestemmingKnop") && $("teamsKeuze")) {
+    const sectie = $("teamsKeuze").closest("section");
+    sectie.querySelector(".schakelaar")?.classList.add("verborgenKeuze");
+    $("teamsKeuze").classList.add("verborgenKeuze");
+    $("odKeuze")?.classList.add("verborgenKeuze");
+    sectie.querySelector("h2")?.insertAdjacentHTML("afterend",
+      `<button type="button" id="bestemmingKnop" class="padKnop"></button><div id="bestemmingBoom" class="boomPaneel" hidden></div>`);
+  }
   if (!$("klaar")) {
     $("inhoud").insertAdjacentHTML("afterbegin",
       `<section id="klaar" class="klaar" hidden><div class="vinkje">✓</div><h2 id="klaarTitel">Opgeslagen</h2>
@@ -114,10 +154,12 @@ async function start() {
   status("Teams ophalen…");
   teams = (await g.mijnTeams()).sort((a, b) => a.displayName.localeCompare(b.displayName, "nl"));
   const aanbesteding = (config.aanbestedingsTeams || []).map((n) => n.toLowerCase());
+  // Teams met een kanaal per dossier (aanbestedingsfase): hun kanaalnamen tellen mee voor de herkenning.
+  // Naast de teams uit config.json ook automatisch alle teams "Voorcalculatie_…".
   await Promise.all(
     teams
-      .filter((t) => aanbesteding.includes(t.displayName.toLowerCase()))
-      .map(async (t) => { t.kanalen = await laadKanalen(t.id); })
+      .filter((t) => aanbesteding.includes(t.displayName.toLowerCase()) || /^voorcalculatie/i.test(t.displayName))
+      .map(async (t) => { t.kanalen = await laadKanalen(t.id).catch(() => []); })
   );
 
   $("team").innerHTML = `<option value="">— kies een team —</option>` +
@@ -137,6 +179,8 @@ async function start() {
   try { vorigeModus = localStorage.getItem("teamsArchief.modus") || "teams"; } catch {}
   if (vorigeModus === "onedrive") await zetModus("onedrive", { bewaar: false });
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
+  $("bestemmingKnop")?.addEventListener("click", () => openBestemmingBoom());
+  toonBestemming();
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
   $("lijstOnderaannemers").innerHTML = (config.onderaannemers || []).map((o) => `<option value="${esc(o.naam)}">`).join("");
@@ -180,7 +224,7 @@ async function laadKanalen(teamId) {
 
 async function kiesTeam(teamId, kanaalId) {
   $("team").value = teamId || "";
-  if (!teamId) { $("kanaal").innerHTML = ""; return; }
+  if (!teamId) { $("kanaal").innerHTML = ""; toonBestemming(); return; }
   const k = await laadKanalen(teamId);
   $("kanaal").innerHTML = k
     .map((c) => `<option value="${c.id}">${c.displayName === "General" ? "Algemeen" : esc(c.displayName)}</option>`)
@@ -192,10 +236,7 @@ async function kiesTeam(teamId, kanaalId) {
 // ---------- Submappen van het gekozen kanaal ----------
 
 const NIEUW = "__nieuw__";
-const DIEPTE_SUBMAPPEN = 8; // tot op welk niveau submappen getoond worden (praktisch: tot op het laagste niveau)
 const kanaalMapCache = new Map();
-let mappen = [];
-let mappenTeller = 0;
 
 async function kanaalMapVan(teamId, kanaalId) {
   const sleutel = teamId + "|" + kanaalId;
@@ -241,7 +282,7 @@ function bestemmingsLabel() {
   return modus === "teams" ? `${tekst("team")} › ${tekst("kanaal")}` : `OneDrive › ${tekst("odMap")}`;
 }
 
-async function zetModus(nieuw, { bewaar = true } = {}) {
+async function zetModus(nieuw, { bewaar = true, stelVoor = true, laad = true } = {}) {
   const reden = $("bestemmingReden");
   if (modus === "teams" && nieuw === "onedrive") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
   if (modus === "onedrive" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
@@ -253,9 +294,92 @@ async function zetModus(nieuw, { bewaar = true } = {}) {
   if (bewaar) try { localStorage.setItem("teamsArchief.modus", modus); } catch {}
   if (modus === "onedrive") {
     if (!oneDrive) await laadOneDrive();
-    await stelOdMapVoor();
+    if (stelVoor) await stelOdMapVoor();
   }
-  await laadMappen();
+  if (laad) await laadMappen();
+}
+
+// ---------- Bestemming kiezen in een boom ----------
+
+let bestemmingHandmatig = false; // zelf gekozen: automatische voorstellen niet meer overschrijven
+
+function toonBestemming() {
+  const knop = $("bestemmingKnop");
+  if (!knop) return;
+  const tekst = keuzeCompleet() ? bestemmingsLabel() : "Kies een bestemming…";
+  knop.innerHTML = `<span>${modus === "teams" ? "👥" : "☁️"}</span><span class="pad">${esc(tekst)}</span><span class="wijzig">wijzigen ▾</span>`;
+}
+
+function openBestemmingBoom() {
+  const paneel = $("bestemmingBoom");
+  if (!paneel.hidden) { paneel.hidden = true; return; }
+  paneel.hidden = false;
+  const odKnoop = (driveId, id, label, sub, padLabel, icoon = "📁") => ({
+    label, sub, icoon, kiesbaar: true, waarde: { soort: "onedrive", driveId, itemId: id, label: padLabel },
+    kinderen: async () => (await g.mapKinderen(driveId, id)).map((m) => odKnoop(driveId, m.id, m.name, "", padLabel + " › " + m.name)),
+  });
+  const wortels = [
+    {
+      label: "Teams", icoon: "👥", open: true,
+      kinderen: async () => teams.map((t) => ({
+        label: t.displayName, icoon: "👥",
+        kinderen: async () => (await laadKanalen(t.id)).map((k) => ({
+          label: k.displayName === "General" ? "Algemeen" : k.displayName, icoon: "#", kiesbaar: true,
+          waarde: { soort: "teams", teamId: t.id, kanaalId: k.id },
+        })),
+      })),
+    },
+    {
+      label: "OneDrive", icoon: "☁️", open: modus === "onedrive",
+      kinderen: async () => {
+        if (!oneDrive) await laadOneDrive();
+        return [
+          odKnoop(oneDrive.driveId, oneDrive.itemId, "Mijn OneDrive", "", "Mijn OneDrive", "☁️"),
+          {
+            label: "Gedeeld met mij", icoon: "🤝",
+            kinderen: async () => odMappen.filter((m) => m.soort !== "eigen")
+              .map((m) => odKnoop(m.driveId, m.id, m.name, m.door ? "— " + m.door : "", m.name)),
+          },
+        ];
+      },
+    },
+  ];
+  const team = teams.find((t) => t.id === $("team").value);
+  const pad = modus === "teams" && team ? ["Teams", team.displayName] : [];
+  const gekozen = (k) => k.waarde && (k.waarde.soort === "teams"
+    ? modus === "teams" && k.waarde.kanaalId === $("kanaal").value
+    : modus === "onedrive" && (k.waarde.driveId + "|" + k.waarde.itemId === $("odMap").value ||
+        (!$("odMap").value && k.waarde.itemId === oneDrive?.itemId)));
+  const { zoekveld } = maakBoom(paneel, {
+    wortels, pad, gekozen, filter: true,
+    opKies: (k) => kiesBestemming(k.waarde).catch(toonFout),
+  });
+  zoekveld?.focus();
+}
+
+async function kiesBestemming(w) {
+  bestemmingHandmatig = true;
+  $("bestemmingBoom").hidden = true;
+  // Andere bestemming: de submappen van de vorige plaats gelden niet meer, terug naar het automatische voorstel
+  for (const it of huidig?.items || []) it.resetMap?.();
+  if (w.soort === "teams") {
+    await zetModus("teams", { stelVoor: false, laad: false });
+    await kiesTeam(w.teamId, w.kanaalId);
+  } else {
+    await kiesOneDriveMap(w.driveId, w.itemId, w.label, { bewaar: true });
+  }
+  $("bestemmingReden").textContent = "Zelf gekozen.";
+}
+
+// Een map in (gedeelde) OneDrive als bestemming instellen, ook een submap die niet in de lijst stond
+async function kiesOneDriveMap(driveId, itemId, label, { bewaar = false } = {}) {
+  if (!oneDrive) await laadOneDrive();
+  const waarde = driveId === oneDrive.driveId && itemId === oneDrive.itemId ? "" : driveId + "|" + itemId;
+  if (waarde && ![...$("odMap").options].some((o) => o.value === waarde)) {
+    $("odMap").insertAdjacentHTML("beforeend", `<option value="${esc(waarde)}">${esc(label || "map")}</option>`);
+  }
+  $("odMap").value = waarde;
+  await zetModus("onedrive", { stelVoor: false, bewaar });
 }
 
 async function laadOneDrive() {
@@ -296,60 +420,82 @@ function bewaarVorigeOd() {
 }
 
 async function laadMappen() {
-  const mijn = ++mappenTeller;
+  toonBestemming();
   const items = huidig?.items || [];
   // Huidige keuze bewaren; automatische voorstellen opnieuw berekenen (hangen af van Teams/OneDrive)
   const keuzes = new Map(items.map((it) => {
     const auto = it.werkMapVoorstelBij?.({ tekenen: false });
     return [it, auto ?? leesSubmap(it.el)];
   }));
-  mappen = [];
-  if (keuzeCompleet()) {
-    zetMapLaden(true);
-    try {
-      const map = await bestemmingsMap();
-      const paden = await g.submappen(map.driveId, map.itemId, DIEPTE_SUBMAPPEN);
-      if (mijn !== mappenTeller) return; // intussen ander kanaal gekozen
-      mappen = paden;
-    } catch (e) {
-      console.warn("Submappen ophalen mislukt", e);
-    }
+  for (const it of items) {
+    vulSubmapKeuze(it.el, keuzes.get(it));
+    it.el.querySelector(".submapBoom")?.setAttribute("hidden", "");
   }
-  if (mijn !== mappenTeller) return;
-  for (const it of items) vulSubmapKeuze(it.el, keuzes.get(it));
+  // Kanaalmap alvast opzoeken (bij een nieuw team: aanmaken), zodat de boom en het opslaan meteen klaar zijn
+  if (keuzeCompleet()) bestemmingsMap().catch((e) => console.warn("Bestemmingsmap niet gevonden", e));
 }
 
-function zetMapLaden(bezig) {
-  for (const it of huidig?.items || []) {
-    const sel = it.el.querySelector(".submapKeuze");
-    if (bezig) sel.innerHTML = `<option value="">Mappen laden…</option>`;
-  }
-}
-
+// De submap wordt bijgehouden in de (verborgen) keuzelijst .submapKeuze; de knop toont het pad
 function vulSubmapKeuze(el, gewenst) {
   const sel = el.querySelector(".submapKeuze");
-  const invoer = el.querySelector(".nieuweMap");
   const waarde = (gewenst || "").trim().replace(/^\/+|\/+$/g, "");
-  sel.innerHTML =
-    `<option value="">(rechtstreeks in kanaalmap)</option>` +
-    mappen.map((p) => {
-      // Inspringen per niveau, zodat de mapstructuur zichtbaar blijft
-      const delen = p.split("/");
-      const label = delen.length > 1 ? "   ".repeat(delen.length - 1) + "└ " + delen[delen.length - 1] : p;
-      return `<option value="${esc(p)}" title="${esc(p)}">${esc(label)}</option>`;
-    }).join("") +
-    `<option value="${NIEUW}">+ Nieuwe map…</option>`;
-  const bestaand = mappen.find((p) => p.toLowerCase() === waarde.toLowerCase());
-  if (!waarde) { sel.value = ""; invoer.hidden = true; }
-  else if (bestaand) { sel.value = bestaand; invoer.hidden = true; }
-  else { sel.value = NIEUW; invoer.hidden = false; invoer.value = waarde; }
+  sel.innerHTML = `<option value="${esc(waarde)}"></option>`;
+  sel.value = waarde;
+  const invoer = el.querySelector(".nieuweMap");
+  if (invoer) invoer.hidden = true;
+  const knop = el.querySelector(".submapKnop");
+  if (knop) {
+    const leeg = modus === "teams" ? "(rechtstreeks in de kanaalmap)" : "(rechtstreeks in de gekozen map)";
+    knop.innerHTML = `<span>📁</span><span class="pad">${waarde ? esc(waarde.split("/").join(" › ")) : `<i>${leeg}</i>`}</span>` +
+      `<span class="wijzig">wijzigen ▾</span>`;
+  }
 }
 
 function leesSubmap(el) {
+  return el.querySelector(".submapKeuze").value || "";
+}
+
+// Submap kiezen in een boom onder de bestemming; mappen worden pas geladen als je ze openklapt
+async function openSubmapBoom(el) {
+  const paneel = el.querySelector(".submapBoom");
+  if (!paneel.hidden) { paneel.hidden = true; return; }
+  if (!keuzeCompleet()) { status("Kies eerst een bestemming.", true); return; }
+  paneel.hidden = false;
+  paneel.innerHTML = `<div class="bezig">mappen laden…</div>`;
+  const basis = await bestemmingsMap();
   const sel = el.querySelector(".submapKeuze");
-  if (sel.value === NIEUW) return el.querySelector(".nieuweMap").value.trim();
-  if (sel.options.length <= 1 && sel.dataset.voorstel) return sel.dataset.voorstel; // nog niet geladen
-  return sel.value;
+  const kies = (pad) => {
+    paneel.hidden = true;
+    vulSubmapKeuze(el, pad);
+    sel.dispatchEvent(new Event("change"));
+  };
+  const knoop = (id, label, pad) => ({
+    label, kiesbaar: true, waarde: pad,
+    kinderen: async () => (await g.mapKinderen(basis.driveId, id)).map((m) => knoop(m.id, m.name, pad ? pad + "/" + m.name : m.name)),
+  });
+  const wortel = { ...knoop(basis.itemId, modus === "teams" ? "(rechtstreeks in de kanaalmap)" : "(rechtstreeks in de gekozen map)", ""),
+    icoon: "📂", open: true };
+  paneel.innerHTML = "";
+  const boomHouder = document.createElement("div");
+  paneel.appendChild(boomHouder);
+  maakBoom(boomHouder, {
+    wortels: [wortel],
+    pad: [wortel.label, ...leesSubmap(el).split("/").filter(Boolean)],
+    gekozen: (k) => k.waarde === leesSubmap(el),
+    opKies: (k) => kies(k.waarde),
+  });
+  paneel.insertAdjacentHTML("beforeend", `<div class="nieuweMapRij">
+    <input type="text" class="nieuweMapNaam" placeholder="Nieuwe map in de huidige keuze…" />
+    <button type="button" class="secundair">Maak</button></div>`);
+  const invoer = paneel.querySelector(".nieuweMapNaam");
+  const maak = () => {
+    const naam = invoer.value.trim().replace(/^\/+|\/+$/g, "");
+    if (!naam) return;
+    const huidigPad = leesSubmap(el);
+    kies(huidigPad ? huidigPad + "/" + naam : naam);
+  };
+  paneel.querySelector(".nieuweMapRij button").addEventListener("click", maak);
+  invoer.addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); maak(); } });
 }
 
 // ---------- Mail(s) analyseren ----------
@@ -381,32 +527,122 @@ async function analyseerMail(ewsId) {
   return analyseerMailRest(Office.context.mailbox.convertToRestId(ewsId, Office.MailboxEnums.RestVersion.v2_0));
 }
 
-// Ook gebruikt door het sleepvenster (mail uit de nieuwe Outlook gesleept)
+// Fase 1 (snel): mail en lijst met bijlagen ophalen, voorstel op basis van onderwerp, tekst en bestandsnamen.
+// Ook gebruikt door het sleepvenster (mail uit de nieuwe Outlook gesleept).
 async function analyseerMailRest(restId) {
   const { mail, bijlagen } = await g.haalMail(restId);
   const bruikbaar = bijlagen.filter((b) => b["@odata.type"] !== "#microsoft.graph.referenceAttachment");
-  const geanalyseerd = await Promise.all(bruikbaar.map(async (b) => {
+  const geanalyseerd = bruikbaar.map((b) => {
     const isItem = b["@odata.type"] === "#microsoft.graph.itemAttachment";
     const naam = isItem && !/\.(eml|msg)$/i.test(b.name) ? b.name + ".eml" : b.name;
-    const res = { id: b.id, naam, extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType, inhoud: "", grootFormaat: false, buffer: null };
-    if (b.size <= MAX_ANALYSE && !isItem) {
-      try {
-        res.buffer = await g.haalBijlage(restId, b.id);
-        Object.assign(res, await haalTekst(naam, res.buffer));
-      } catch (e) { console.warn("Bijlage niet geanalyseerd", naam, e); }
-    }
-    return res;
-  }));
-  const afzenderEmail = mail.from?.emailAddress?.address || "";
-  const voorstel = stelMetadataVoor(
-    { onderwerp: mail.subject, inhoud: mail.body?.content || "", afzenderEmail },
-    geanalyseerd, config, bekendeCodes
+    const handtekening = b.isInline || (/^image\//.test(b.contentType || "") && b.size < 30000);
+    return { id: b.id, naam, extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType,
+      isItem, handtekening, inhoud: "", grootFormaat: false, buffer: null,
+      teLezen: !isItem && !handtekening && b.size <= MAX_ANALYSE && /\.(pdf|docx?m?|dotx|xlsx|xlsm|pptx|txt|csv|eml|html?|xml)$/i.test(naam) };
+  });
+  const a = { restId, mail, geanalyseerd, afzenderEmail: mail.from?.emailAddress?.address || "" };
+  berekenVoorstel(a);
+  return a;
+}
+
+function berekenVoorstel(a) {
+  a.voorstel = stelMetadataVoor(
+    { onderwerp: a.mail.subject, inhoud: a.mail.body?.content || "", afzenderEmail: a.afzenderEmail },
+    a.geanalyseerd, config, bekendeCodes
   );
-  const bestemming = stelBestemmingVoor(voorstel.mail.projectnummer, teams, [
-    [mail.subject, ...geanalyseerd.map((b) => b.naam)],
-    [zonderGeschiedenis(mail.body?.content || "")],
-  ], config);
-  return { restId, mail, geanalyseerd, voorstel, bestemming, afzenderEmail };
+  const bezig = a.geanalyseerd.map((b) => b.teLezen && !b.gelezen);
+  a.voorstel.bijlagen.forEach((v, i) => { v.bezig = bezig[i]; });
+  a.bestemming = bepaalBestemming(a.mail.subject, a.mail.body?.content || "", a.geanalyseerd, a.voorstel);
+}
+
+// Team/kanaal voorstellen: projectnummer → dossiernummer → projectnaam of plaats
+function bepaalBestemming(onderwerp, inhoud, geanalyseerd, voorstel) {
+  const sterk = [onderwerp, ...geanalyseerd.map((b) => b.naam)];
+  const zwak = [zonderGeschiedenis(inhoud), ...geanalyseerd.map((b) => (b.inhoud || "").slice(0, 3000))];
+  return stelBestemmingVoor(voorstel.mail.projectnummer, teams, [[], []], config) // enkel op projectnummer
+    || H.teamMetCode(H.zoekDossiernummers([...sterk, inhoud, ...geanalyseerd.map((b) => b.inhoud || "")].join(" "), config), teams)
+    || H.zoekOpUniekeNaam(teams, sterk, zwak, config)
+    || zoekOpNaam(teams, [sterk, zwak], config);
+}
+
+// Fase 2: bijlagen downloaden en lezen (gelijktijdig, maximaal 4 tegelijk)
+async function leesBijlagen(a) {
+  const wachtrij = a.geanalyseerd.filter((b) => b.teLezen && !b.gelezen);
+  const werker = async () => {
+    for (let b = wachtrij.shift(); b; b = wachtrij.shift()) {
+      try {
+        b.buffer = await g.haalBijlage(a.restId, b.id);
+        Object.assign(b, await haalTekst(b.naam, b.buffer));
+      } catch (e) { console.warn("Bijlage niet gelezen", b.naam, e); }
+      b.gelezen = true;
+    }
+  };
+  await Promise.all([werker(), werker(), werker(), werker()]);
+  berekenVoorstel(a);
+}
+
+// ---------- Herkenning via het archief: zelfde mailgesprek of map met het dossiernummer ----------
+
+async function zoekVroegereBestemming({ conversationId, onderwerp, teksten }) {
+  // 1. Zelf eerder een mail uit dit gesprek opgeslagen (op deze pc)
+  const bewaard = H.leesGesprek(conversationId);
+  if (bewaard) return { ...bewaard, reden: "zelfde mailgesprek als een eerder opgeslagen mail" };
+
+  // 2. Iemand anders sloeg een mail uit dit gesprek al op: zoeken op onderwerp
+  const kern = H.onderwerpKern(onderwerp || "");
+  if (kern.replace(/[^A-Za-z0-9]/g, "").length >= 6) {
+    const naam = veiligeBestandsnaam(kern).replace(/"/g, " ");
+    const doel = H.normaal(naam);
+    const hits = await g.zoekInArchief(`filename:"${naam}" filetype:eml`, 15).catch((e) => { console.warn(e); return []; });
+    for (const hit of hits.filter((h) => H.normaal(h.name).includes(doel))) {
+      const b = await bestemmingVanUrl(hit, { isMap: false });
+      if (b) return { ...b, reden: `zelfde mailgesprek: "${hit.name}" staat al hier` };
+    }
+  }
+
+  // 3. Map met het dossiernummer (bv. JAR2026048) in een team
+  for (const code of H.zoekDossiernummers(teksten.join(" "), config).slice(0, 3)) {
+    const hits = await g.zoekInArchief(`IsContainer:true "${code}"`, 15).catch(() => []);
+    for (const hit of hits.filter((h) => h.name.toUpperCase().includes(code))) {
+      const b = await bestemmingVanUrl(hit, { isMap: true });
+      if (b) return { ...b, submap: "", reden: `map met dossiernummer ${code} gevonden` };
+    }
+  }
+  return null;
+}
+
+// Webadres van een gevonden bestand/map omzetten naar team + kanaal + submap (of een OneDrive-map)
+async function bestemmingVanUrl(hit, { isMap }) {
+  let url;
+  try { url = decodeURIComponent(hit.webUrl); } catch { url = hit.webUrl; }
+  const delen = url.split("/"); // https:, "", host, sites, SITE, BIBLIOTHEEK, ...
+  const rest = delen.slice(6);
+  const mapDelen = isMap ? rest : rest.slice(0, -1);
+  if (/-my\.sharepoint\.com$/i.test(delen[2] || "")) {
+    if (!hit.driveId) return null;
+    return { soort: "onedrive", driveId: hit.driveId, itemId: isMap ? hit.id : hit.parentId,
+      label: mapDelen.slice(-2).join(" › ") || "OneDrive", submap: "" };
+  }
+  if (!/^(sites|teams)$/i.test(delen[3] || "")) return null;
+  const plat = (t) => H.normaal(t).replace(/[^a-z0-9]/g, "");
+  const site = plat(delen[4]);
+  const kandidaten = teams
+    .map((t) => ({ t, n: plat(t.displayName) }))
+    .filter((x) => x.n && (x.n === site || x.n.startsWith(site) || site.startsWith(x.n)))
+    .sort((a, b) => (b.n === site) - (a.n === site))
+    .slice(0, 3);
+  const siteUrl = delen.slice(0, 5).join("/").toLowerCase();
+  for (const { t } of kandidaten) {
+    let echte;
+    try { echte = decodeURIComponent(await g.siteVanTeam(t.id)).toLowerCase(); } catch { continue; }
+    if (echte !== siteUrl) continue;
+    const kanalen = await laadKanalen(t.id);
+    const eerste = mapDelen[0] || "";
+    const k = kanalen.find((c) => plat(c.displayName) === plat(eerste)) ||
+      (/^(general|algemeen)$/i.test(eerste) ? kanalen.find((c) => /^(general|algemeen)$/i.test(c.displayName)) : null);
+    return { soort: "teams", teamId: t.id, kanaalId: k?.id || null, submap: k ? mapDelen.slice(1).join("/") : "" };
+  }
+  return null;
 }
 
 async function laadMail(gegevenRestIds = null) {
@@ -416,37 +652,52 @@ async function laadMail(gegevenRestIds = null) {
   $("resultaat").innerHTML = "";
   $("items").innerHTML = "";
   huidig = null;
+  bestemmingHandmatig = false;
 
   let ids = gegevenRestIds || await geselecteerdeMails();
   if (!ids.length) { status("Selecteer een e-mail."); return; }
   const teVeel = ids.length > MAX_MAILS;
   ids = ids.slice(0, MAX_MAILS);
 
-  status(ids.length > 1 ? `${ids.length} e-mails lezen en analyseren…` : "E-mail lezen en bijlagen analyseren…");
-  const analyses = [];
-  for (const [n, id] of ids.entries()) {
-    if (ids.length > 1) status(`E-mail ${n + 1}/${ids.length} analyseren…`);
-    analyses.push(gegevenRestIds ? await analyseerMailRest(id) : await analyseerMail(id));
-    if (mijnLading !== laadTeller) return; // intussen andere selectie
-  }
+  // Fase 1: mails ophalen (snel), formulier meteen tonen
+  status(ids.length > 1 ? `${ids.length} e-mails ophalen…` : "E-mail ophalen…");
+  const analyses = await Promise.all(ids.map((id) => (gegevenRestIds ? analyseerMailRest(id) : analyseerMail(id))));
+  if (mijnLading !== laadTeller) return; // intussen andere selectie
 
   huidig = { items: [], groepen: [] };
   for (const [n, a] of analyses.entries()) toonMailGroep(a, n, analyses.length);
-
-  // Bestemming: het voorstel dat het vaakst voorkomt (bij één mail: dat van die mail)
-  const tel = new Map();
-  for (const a of analyses) {
-    if (!a.bestemming) continue;
-    const k = a.bestemming.teamId + "|" + (a.bestemming.kanaalId || "");
-    tel.set(k, { b: a.bestemming, n: (tel.get(k)?.n || 0) + 1 });
-  }
-  const best = [...tel.values()].sort((x, y) => y.n - x.n)[0]?.b;
   const eerste = analyses[0];
-
-  await pasBestemmingToe(best, eerste.voorstel.mail.projectnummer,
-    tel.size > 1 ? " · let op: niet alle mails wijzen naar hetzelfde team" : "");
   huidig.eerste = eerste;
+  await pasMeestVoorkomendeToe(analyses);
   if (modus === "onedrive") await stelOdMapVoor();
+  if (mijnLading !== laadTeller) return;
+
+  const teLezen = analyses.reduce((n, a) => n + a.geanalyseerd.filter((b) => b.teLezen).length, 0);
+  status((teLezen ? `Bijlagen lezen (${teLezen})… je kan al kiezen of opslaan.` : "Archief doorzoeken…"));
+
+  // Fase 2a: zelfde mailgesprek / dossiermap al in het archief? (gaat voor op de andere voorstellen)
+  let vroeger = null;
+  try {
+    vroeger = await zoekVroegereBestemming({
+      conversationId: eerste.mail.conversationId, onderwerp: eerste.mail.subject,
+      teksten: [eerste.mail.subject, eerste.mail.body?.content || "", ...eerste.geanalyseerd.map((b) => b.naam)],
+    });
+  } catch (e) { console.warn("Archief doorzoeken mislukt", e); }
+  if (mijnLading !== laadTeller) return;
+  if (vroeger && !bestemmingHandmatig) await pasVroegereToe(vroeger, huidig.groepen[0]);
+
+  // Fase 2b: bijlagen lezen en de voorstellen bijwerken (wat je intussen zelf aanpaste blijft staan)
+  await Promise.all(analyses.map(async (a, n) => {
+    await leesBijlagen(a);
+    if (mijnLading !== laadTeller) return;
+    const groep = huidig.groepen[n];
+    groep.mailItem.werkVoorstelBij(a.voorstel.mail);
+    groep.bijlagen.forEach((it, i) => it.werkVoorstelBij(a.voorstel.bijlagen[i]));
+  }));
+  if (mijnLading !== laadTeller) return;
+  // Nog geen bestemming en nu wel iets herkend in de bijlagen?
+  if (!vroeger && !bestemmingHandmatig && !keuzeCompleet()) await pasMeestVoorkomendeToe(analyses);
+
   const oa = analyses.length === 1 && eerste.voorstel.mail.onderaannemerReden
     ? ` · onderaannemer herkend (${eerste.voorstel.mail.onderaannemerReden})` : "";
   const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
@@ -454,8 +705,50 @@ async function laadMail(gegevenRestIds = null) {
     " Controleer de voorstellen." + oa + meer, teVeel);
 }
 
+// Bestemming: het voorstel dat het vaakst voorkomt (bij één mail: dat van die mail)
+async function pasMeestVoorkomendeToe(analyses) {
+  const tel = new Map();
+  for (const a of analyses) {
+    if (!a.bestemming) continue;
+    const k = a.bestemming.teamId + "|" + (a.bestemming.kanaalId || "");
+    tel.set(k, { b: a.bestemming, n: (tel.get(k)?.n || 0) + 1 });
+  }
+  const best = [...tel.values()].sort((x, y) => y.n - x.n)[0]?.b;
+  await pasBestemmingToe(best, analyses[0].voorstel.mail.projectnummer,
+    tel.size > 1 ? " · let op: niet alle mails wijzen naar hetzelfde team" : "");
+}
+
+// Bestemming uit het archief toepassen (team of OneDrive), met de submap waar het gesprek al stond
+async function pasVroegereToe(b, groep) {
+  if (b.soort === "onedrive") {
+    await kiesOneDriveMap(b.driveId, b.itemId, b.label);
+  } else {
+    await zetModus("teams", { stelVoor: false, laad: false, bewaar: false });
+    await kiesTeam(b.teamId, b.kanaalId);
+    vulProjectnummerVanTeam(b.teamId, b.kanaalId);
+  }
+  $("bestemmingReden").textContent = "Voorgesteld: " + b.reden;
+  if (b.submap && groep?.mailItem && !groep.mailItem.mapHandmatig) {
+    groep.mailItem.zetDoorgegeven(b.submap, "zelfde map als eerder in dit gesprek");
+    for (const it of groep.bijlagen) if (!it.mapHandmatig) it.zetDoorgegeven(b.submap, "zelfde map als eerder in dit gesprek");
+  }
+}
+
+function vulProjectnummerVanTeam(teamId, kanaalId) {
+  const team = teams.find((t) => t.id === teamId);
+  const kanaal = (team?.kanalen || kanaalCache.get(teamId) || []).find((k) => k.id === kanaalId);
+  const code = zoekProjectnummers(kanaal?.displayName || "", config)[0] || zoekProjectnummers(team?.displayName || "", config)[0];
+  if (!code || !huidig) return;
+  for (const it of huidig.items) {
+    const veld = it.el.querySelector(".projectnummer");
+    if (!veld.value) veld.value = code;
+  }
+}
+
 async function pasBestemmingToe(best, projectnummer, extra = "") {
   if (best) {
+    // Team herkend: naar Teams overschakelen, ook als je de vorige keer in OneDrive opsloeg
+    if (modus !== "teams") await zetModus("teams", { stelVoor: false, laad: false, bewaar: false });
     await kiesTeam(best.teamId, best.kanaalId);
     $("bestemmingReden").textContent = "Voorgesteld: " + best.reden + extra;
     // Team op naam gevonden maar geen projectnummer: nummer uit team-/kanaalnaam overnemen
@@ -608,6 +901,7 @@ async function laadBestanden(lijst) {
   const mijnLading = ++laadTeller;
   const nieuw = !huidig || !$("klaar").hidden || !$("sleepzone").hidden;
   if (nieuw) {
+    bestemmingHandmatig = false;
     huidig = { items: [], groepen: [{ restId: null, mailItem: null, bijlagen: [] }], eerste: null };
     $("items").innerHTML = "";
     $("resultaat").innerHTML = "";
@@ -642,13 +936,16 @@ async function laadBestanden(lijst) {
   // Bestemming enkel voorstellen bij de eerste lading; latere bestanden komen erbij
   if (!huidig.eerste) {
     const projectnummer = voorstel.mail.projectnummer;
-    const best = stelBestemmingVoor(projectnummer, teams, [
-      geanalyseerd.map((b) => b.naam),
-      [geanalyseerd.map((b) => (b.inhoud || "").slice(0, 3000)).join(" ")],
-    ], config);
+    const best = bepaalBestemming("", "", geanalyseerd, voorstel);
     await pasBestemmingToe(best, projectnummer);
     huidig.eerste = { mail: { subject: geanalyseerd.map((b) => b.naam).join(" "), body: { content: "" } }, geanalyseerd };
     if (modus === "onedrive") await stelOdMapVoor();
+    // Geen team herkend: in het archief een map met het dossiernummer zoeken
+    if (!best && !bestemmingHandmatig) {
+      const vroeger = await zoekVroegereBestemming({ conversationId: "", onderwerp: "",
+        teksten: geanalyseerd.map((b) => b.naam + " " + (b.inhoud || "")) }).catch(() => null);
+      if (vroeger && mijnLading === laadTeller && !bestemmingHandmatig) await pasVroegereToe(vroeger, null);
+    }
   } else {
     for (const it of groep.bijlagen) vulSubmapKeuze(it.el, leesSubmap(it.el));
     await laadMappen();
@@ -674,7 +971,7 @@ function toonMailGroep(a, n, totaal) {
     doel = blok;
   }
 
-  const groep = { restId, mailItem: null, bijlagen: [] };
+  const groep = { restId, mailItem: null, bijlagen: [], conversationId: mail.conversationId || "" };
   huidig.groepen.push(groep);
 
   groep.mailItem = maakItem({
@@ -711,12 +1008,23 @@ function toonMailGroep(a, n, totaal) {
   }
 }
 
+function redenTekst(voorstel) {
+  return (voorstel.redenen?.length ? "Herkend: " + voorstel.redenen.join(" · ") : "") +
+    (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "") +
+    (voorstel.bezig ? " (bijlage wordt nog gelezen…)" : "");
+}
+
 function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groep }) {
   const el = $("itemSjabloon").content.firstElementChild.cloneNode(true);
   const types = [...(voorstel.documenttype || [])];
   const q = (s) => el.querySelector(s);
   // Oudere schermopbouw (bv. drop.html) zonder veld voor de reden van de submap: zelf aanmaken
   if (!q(".submapReden")) q(".submapKeuze")?.closest("label")?.querySelector(".lbl")?.insertAdjacentHTML("beforeend", ' <span class="submapReden"></span>');
+  // Submap kiezen via een knop met uitklapbare boom (de keuzelijst zelf blijft verborgen en houdt de waarde bij)
+  q(".submapKeuze").classList.add("verborgen");
+  q(".submapKeuze").insertAdjacentHTML("afterend", `<button type="button" class="padKnop submapKnop"></button>`);
+  q(".submapKeuze").closest("label").insertAdjacentHTML("afterend", `<div class="boomPaneel submapBoom" hidden></div>`);
+  q(".submapKnop").addEventListener("click", (e) => { e.preventDefault(); openSubmapBoom(el).catch(toonFout); });
 
   q(".icoon").textContent = soort === "mail" ? "✉️" : soort === "bestand" ? "📄" : "📎";
   q(".bestandsnaam").value = naam;
@@ -728,8 +1036,16 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   // Submap: voorstel uit de lijst config.submappen (documenttype → submap, volgorde = voorrang).
   // Enkel bij opslaan in Teams (de genummerde projectmappen). Volgt de documenttypes, tot je zelf een map kiest.
   let mapZelfGekozen = false;
+  let doorgegeven = null; // submap overgenomen van de mail (of van een ander bestand): gaat voor op het automatische voorstel
+  let doorgegevenReden = "";
   const werkMapVoorstelBij = ({ tekenen = true } = {}) => {
     if (mapZelfGekozen) return null;
+    if (doorgegeven !== null) {
+      q(".submapKeuze").dataset.voorstel = doorgegeven;
+      if (tekenen) vulSubmapKeuze(el, doorgegeven);
+      q(".submapReden").textContent = doorgegeven ? (doorgegevenReden || (soort === "bijlage" ? "zelfde als mail" : "zelfde als ander bestand")) : "";
+      return doorgegeven;
+    }
     const voorstelMap = modus === "teams" ? stelSubmapVoor(types, config) : "";
     q(".submapKeuze").dataset.voorstel = voorstelMap;
     q(".submapKeuze").dataset.auto = voorstelMap;
@@ -755,9 +1071,7 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
     else if (soort === "mail") geefSubmapDoor(groep);
     else { item.mapHandmatig = true; geefSubmapDoorVanBestand(item); }
   });
-  q(".reden").textContent =
-    (voorstel.redenen?.length ? "Herkend: " + voorstel.redenen.join(" · ") : "") +
-    (voorstel.bron === "overgenomen van mail" ? " (niets eigens herkend, overgenomen van mail)" : "");
+  q(".reden").textContent = redenTekst(voorstel);
 
   const tekenChips = () => {
     werkMapVoorstelBij();
@@ -785,17 +1099,40 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
   tekenChips();
 
   const item = { soort, bron, el, types, gemeen, restId, groep, mapHandmatig: false, werkMapVoorstelBij };
+  // Submap doorgeven vanuit de mail: blijft staan, ook als je hierna nog een documenttype toevoegt
+  item.resetMap = () => { mapZelfGekozen = false; doorgegeven = null; doorgegevenReden = ""; item.mapHandmatig = false; };
+  item.zetDoorgegeven = (waarde, reden = "") => { doorgegeven = waarde || ""; doorgegevenReden = reden; werkMapVoorstelBij(); };
+
+  // Wat je zelf aanpast, wordt niet meer overschreven door de voorstellen die later binnenkomen (bijlagen gelezen)
+  const aangeraakt = new Set();
+  q(".projectnummer").addEventListener("input", () => aangeraakt.add("project"));
+  q(".onderaannemer").addEventListener("input", () => aangeraakt.add("oa"));
+  q(".nieuwType").addEventListener("change", () => aangeraakt.add("types"));
+  q(".chips").addEventListener("click", () => aangeraakt.add("types"));
+  item.werkVoorstelBij = (v) => {
+    if (!v) return;
+    if (!aangeraakt.has("types")) { types.splice(0, types.length, ...(v.documenttype || [])); tekenChips(); }
+    if (!aangeraakt.has("project") && v.projectnummer) q(".projectnummer").value = v.projectnummer;
+    if (!aangeraakt.has("oa") && v.onderaannemer) q(".onderaannemer").value = v.onderaannemer;
+    q(".reden").textContent = redenTekst(v);
+  };
   if (soort === "mail" || !groep?.mailItem) {
     q(".kopieer").remove();
   } else {
     q(".kopieer").addEventListener("click", () => {
       const m = groep.mailItem;
-      types.splice(0, types.length, ...m.types.filter((t) => t !== config.mailCategorie));
-      q(".projectnummer").value = m.el.querySelector(".projectnummer").value;
-      q(".onderaannemer").value = m.el.querySelector(".onderaannemer").value;
+      const v = (sel) => m.el.querySelector(sel).value.trim();
+      // Enkel aanvullen: wat je bij de bijlage al invulde blijft staan als de mail dat veld leeg heeft
+      for (const t of m.types) if (t !== config.mailCategorie && !types.includes(t)) types.push(t);
+      for (const veld of [".projectnummer", ".onderaannemer", ".opmerking"]) if (v(veld)) q(veld).value = v(veld);
+      // Submap van de mail overnemen
       item.mapHandmatig = false;
       mapZelfGekozen = false;
-      tekenChips(); // submap volgt de overgenomen types
+      doorgegeven = leesSubmap(m.el);
+      tekenChips();
+      aangeraakt.add("types"); aangeraakt.add("project"); aangeraakt.add("oa");
+      q(".kopieer").textContent = "✓ Metadata van mail overgenomen";
+      setTimeout(() => { q(".kopieer").textContent = "Metadata van mail overnemen"; }, 2500);
     });
   }
   (doel || $("items")).appendChild(el);
@@ -806,7 +1143,7 @@ function maakItem({ soort, bron, naam, aan, voorstel, gemeen, doel, restId, groe
 function geefSubmapDoorVanBestand(bron) {
   const waarde = leesSubmap(bron.el);
   for (const b of bron.groep?.bijlagen || []) {
-    if (b !== bron && !b.mapHandmatig) vulSubmapKeuze(b.el, waarde);
+    if (b !== bron && !b.mapHandmatig) b.zetDoorgegeven(waarde);
   }
 }
 
@@ -815,7 +1152,7 @@ function geefSubmapDoor(groep) {
   if (!groep?.mailItem) return;
   const waarde = leesSubmap(groep.mailItem.el);
   for (const b of groep.bijlagen) {
-    if (!b.mapHandmatig) vulSubmapKeuze(b.el, waarde);
+    if (!b.mapHandmatig) b.zetDoorgegeven(waarde);
   }
 }
 
@@ -877,6 +1214,14 @@ async function opslaan() {
     }
     if (modus === "teams") bewaarVorige($("team").value, $("kanaal").value);
     else bewaarVorigeOd();
+    // Onthouden waar dit mailgesprek staat: een volgende mail uit hetzelfde gesprek gaat naar dezelfde plaats
+    const plek = modus === "teams"
+      ? { soort: "teams", teamId: $("team").value, kanaalId: $("kanaal").value }
+      : { soort: "onedrive", driveId: map.driveId, itemId: map.itemId, label: $("odMap").selectedOptions[0]?.textContent || "OneDrive" };
+    for (const groep of huidig.groepen || []) {
+      const v = verslag.find((x) => x.item === groep.mailItem && x.url);
+      if (v && groep.conversationId) H.bewaarGesprek(groep.conversationId, { ...plek, submap: leesSubmap(groep.mailItem.el) });
+    }
   } finally {
     $("opslaan").disabled = false;
   }

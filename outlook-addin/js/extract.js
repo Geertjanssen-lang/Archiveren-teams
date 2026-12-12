@@ -4,8 +4,8 @@ const PDFJS = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.min.mjs
 const PDFJS_WORKER = "https://cdn.jsdelivr.net/npm/pdfjs-dist@4.10.38/build/pdf.worker.min.mjs";
 const JSZIP = "https://cdn.jsdelivr.net/npm/jszip@3.10.1/+esm";
 
-const MAX_TEKST = 20000;   // genoeg om te herkennen, niet het hele document
-const MAX_PDF_PAGINAS = 4;
+const MAX_TEKST = 10000;   // genoeg om te herkennen, niet het hele document (sneller)
+const MAX_PDF_PAGINAS = 2; // de eerste pagina's volstaan voor de herkenning
 const A3_LANGE_ZIJDE = 1250; // punten; A3 = 1191 pt
 
 let pdfjsPromise, jszipPromise;
