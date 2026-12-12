@@ -97,7 +97,7 @@ namespace TeamsArchief
             hoogteKlein = Px(100);
             hoogteGroot = Px(720);
             breedteKlein = Px(250);
-            breedteGroot = Px(400);
+            breedteGroot = Px(480);
 
             Text = Titel;
             TopMost = true;              // altijd boven andere vensters
@@ -186,9 +186,12 @@ namespace TeamsArchief
             if (nieuwGroot) { topKlein = Top; linksKlein = Left; }
             groot = nieuwGroot;
 
-            int hoogte = groot ? Math.Min(hoogteGroot, werk.Height - Px(40)) : hoogteKlein;
+            // Formulier: volledige schermhoogte, zodat alle velden zichtbaar zijn
+            int rand = Height - ClientSize.Height;   // titelbalk + randen
+            int hoogte = groot ? werk.Height - rand : hoogteKlein;
             int breedte = groot ? Math.Min(breedteGroot, werk.Width - Px(40)) : breedteKlein;
             ClientSize = new Size(breedte, hoogte);
+            if (groot) Top = werk.Top;
 
             if (!groot && topKlein != int.MinValue) { Top = topKlein; Left = linksKlein; }   // terug naar de oude plaats
             if (Right > werk.Right) Left = Math.Max(werk.Left, werk.Right - Width);   // binnen het scherm houden
