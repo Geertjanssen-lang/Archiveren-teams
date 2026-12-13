@@ -5,6 +5,7 @@
 //   opKies(knoop, padLabels)  wordt opgeroepen als je op een kiesbare map klikt
 //   filter: true              toont een zoekveld dat de getoonde mappen filtert
 //   pad: ["Teams", "JU26-30…"] klapt de boom open tot op die map (op naam)
+//   Muis even op een map houden klapt ze één niveau open; klikken op de naam kiest de map.
 
 export function maakBoom(houder, { wortels, opKies, filter = false, pad = [], gekozen = null }) {
   houder.innerHTML = "";
@@ -38,7 +39,7 @@ function tekenKnoop(knoop, ouderPad, ul, opKies, gekozen) {
   const naam = document.createElement("button");
   naam.type = "button";
   naam.className = "boomNaam" + (knoop.kiesbaar ? " kiesbaar" : "");
-  naam.textContent = (knoop.icoon || (kanOpen ? "📁" : "📄")) + " " + knoop.label;
+  naam.textContent = (knoop.icoon || "📁") + " " + knoop.label;
   if (knoop.sub) {
     const sub = document.createElement("span");
     sub.className = "boomSub";
@@ -85,11 +86,18 @@ function tekenKnoop(knoop, ouderPad, ul, opKies, gekozen) {
     pijl.textContent = "▸";
     if (kinderenUl) kinderenUl.hidden = true;
   };
-  pijl.addEventListener("click", () => (li.classList.contains("open") ? dicht() : item.open()));
+  pijl.title = "Openklappen";
+  pijl.addEventListener("click", (e) => { e.stopPropagation(); li.classList.contains("open") ? dicht() : item.open(); });
   naam.addEventListener("click", () => {
     if (knoop.kiesbaar) opKies(knoop, padHier);
     else if (kanOpen) (li.classList.contains("open") ? dicht() : item.open());
   });
+  // Muis even op de map houden: één niveau openklappen (zonder te kiezen)
+  if (kanOpen) {
+    let wacht = null;
+    rij.addEventListener("mouseenter", () => { wacht = setTimeout(() => item.open(), 350); });
+    rij.addEventListener("mouseleave", () => clearTimeout(wacht));
+  }
   if (knoop.open) item.open();
   return item;
 }

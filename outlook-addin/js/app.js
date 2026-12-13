@@ -1,4 +1,4 @@
-export const VERSIE = "2.1.0";
+export const VERSIE = "2.1.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -517,9 +517,10 @@ async function openSubmapBoom(el) {
     vulSubmapKeuze(el, pad);
     sel.dispatchEvent(new Event("change"));
   };
-  const knoop = (id, label, pad) => ({
+  // Map zonder inhoud: geen ▸ (aantal = aantal items in de map; onbekend bij de bovenste map)
+  const knoop = (id, label, pad, aantal = 1) => ({
     label, kiesbaar: true, waarde: pad,
-    kinderen: async () => (await g.mapKinderen(basis.driveId, id)).map((m) => knoop(m.id, m.name, pad ? pad + "/" + m.name : m.name)),
+    kinderen: aantal > 0 ? async () => (await g.mapKinderen(basis.driveId, id)).map((m) => knoop(m.id, m.name, pad ? pad + "/" + m.name : m.name, m.aantal)) : null,
   });
   const wortel = { ...knoop(basis.itemId, modus === "teams" ? "(rechtstreeks in de kanaalmap)" : modus === "sharepoint" ? "(rechtstreeks in de bibliotheek)" : "(rechtstreeks in de gekozen map)", ""),
     icoon: "📂", open: true };
