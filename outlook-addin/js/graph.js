@@ -446,3 +446,18 @@ export async function zoekInArchief(kql, aantal = 25) {
     id: x.id || "",
   }));
 }
+
+// ---------- SharePoint-sites (bv. de BED-sites per vennootschap) ----------
+
+/** Sites die met de zoekterm overeenkomen: [{id, naam, webUrl}] */
+export async function zoekSites(zoekterm) {
+  const sites = await alles(`/sites?search=${encodeURIComponent(zoekterm)}&$select=id,displayName,webUrl&$top=200`);
+  return sites.map((s) => ({ id: s.id, naam: s.displayName || s.webUrl, webUrl: s.webUrl }));
+}
+
+/** Documentbibliotheken van een site: [{id, name}] */
+export async function bibliotheken(siteId) {
+  const r = await verzoek(`/sites/${siteId}/drives?$select=id,name,driveType`);
+  return (r.value || []).filter((d) => d.driveType === "documentLibrary" && !/^(teams wiki data|stijlbibliotheek|style library|formulier|form templates)$/i.test(d.name))
+    .map((d) => ({ id: d.id, name: d.name }));
+}

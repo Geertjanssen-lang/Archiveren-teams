@@ -1,4 +1,4 @@
-export const VERSIE = "2.0.0";
+export const VERSIE = "2.1.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -112,14 +112,14 @@ function vulSchermAan() {
       `<div id="odKeuze" hidden><label>Map in je OneDrive
          <select id="odMap"><option value="">Mappen laden…</option></select></label></div>`);
   }
-  // Bestemming kiezen via een uitklapbare boom; de oude keuzelijsten blijven verborgen bestaan (ze houden de keuze bij)
-  if (!$("bestemmingKnop") && $("teamsKeuze")) {
-    const sectie = $("teamsKeuze").closest("section");
-    sectie.querySelector(".schakelaar")?.classList.add("verborgenKeuze");
-    $("teamsKeuze").classList.add("verborgenKeuze");
-    $("odKeuze")?.classList.add("verborgenKeuze");
-    sectie.querySelector("h2")?.insertAdjacentHTML("afterend",
-      `<button type="button" id="bestemmingKnop" class="padKnop"></button><div id="bestemmingBoom" class="boomPaneel" hidden></div>`);
+  // Derde knop: opslaan op een SharePoint-site (de BED-sites per vennootschap)
+  if ($("modusOd") && !$("modusSp")) {
+    $("modusOd").insertAdjacentHTML("afterend", `<button type="button" id="modusSp" role="tab">SharePoint</button>`);
+    ($("odKeuze") || $("teamsKeuze")).insertAdjacentHTML("afterend",
+      `<div id="spKeuzeBed" hidden>
+         <label>Site <select id="spSite"><option value="">Sites laden…</option></select></label>
+         <label id="spBibLabel" hidden>Bibliotheek <select id="spBib"></select></label>
+       </div>`);
   }
   if (!$("klaar")) {
     $("inhoud").insertAdjacentHTML("afterbegin",
@@ -174,10 +174,13 @@ async function start() {
   $("kanaal").addEventListener("change", () => laadMappen().catch(toonFout));
   $("modusTeams").addEventListener("click", () => zetModus("teams").catch(toonFout));
   $("modusOd").addEventListener("click", () => zetModus("onedrive").catch(toonFout));
+  $("modusSp")?.addEventListener("click", () => zetModus("sharepoint").catch(toonFout));
   $("odMap").addEventListener("change", () => laadMappen().catch(toonFout));
+  $("spSite")?.addEventListener("change", () => kiesSpSite($("spSite").value).catch(toonFout));
+  $("spBib")?.addEventListener("change", () => laadMappen().catch(toonFout));
   let vorigeModus = "teams";
   try { vorigeModus = localStorage.getItem("teamsArchief.modus") || "teams"; } catch {}
-  if (vorigeModus === "onedrive") await zetModus("onedrive", { bewaar: false });
+  if (vorigeModus === "onedrive" || (vorigeModus === "sharepoint" && $("modusSp"))) await zetModus(vorigeModus, { bewaar: false });
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
   $("bestemmingKnop")?.addEventListener("click", () => openBestemmingBoom());
   toonBestemming();
@@ -266,11 +269,13 @@ let oneDrive = null;   // {driveId, itemId}
 let odMappen = null;   // mappen bovenaan in OneDrive: [{id, name}]
 
 function keuzeCompleet() {
+  if (modus === "sharepoint") return !!($("spSite").value && $("spBib").value);
   return modus === "teams" ? !!($("team").value && $("kanaal").value) : !!oneDrive;
 }
 
 async function bestemmingsMap() {
   if (modus === "teams") return kanaalMapVan($("team").value, $("kanaal").value);
+  if (modus === "sharepoint") return { driveId: $("spBib").value, itemId: "root" };
   const v = $("odMap").value;
   if (!v) return { driveId: oneDrive.driveId, itemId: oneDrive.itemId };
   const [driveId, itemId] = v.split("|");
@@ -279,22 +284,31 @@ async function bestemmingsMap() {
 
 function bestemmingsLabel() {
   const tekst = (id) => $(id).selectedOptions[0]?.textContent || "";
+  if (modus === "sharepoint") {
+    return `SharePoint › ${tekst("spSite")}` + ($("spBib").options.length > 1 ? ` › ${tekst("spBib")}` : "");
+  }
   return modus === "teams" ? `${tekst("team")} › ${tekst("kanaal")}` : `OneDrive › ${tekst("odMap")}`;
 }
 
 async function zetModus(nieuw, { bewaar = true, stelVoor = true, laad = true } = {}) {
   const reden = $("bestemmingReden");
-  if (modus === "teams" && nieuw === "onedrive") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
-  if (modus === "onedrive" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
+  if (modus === "teams" && nieuw !== "teams") { reden.dataset.teams = reden.textContent; reden.textContent = ""; }
+  if (modus !== "teams" && nieuw === "teams") reden.textContent = reden.dataset.teams || "";
   modus = nieuw;
   $("modusTeams").classList.toggle("actief", modus === "teams");
   $("modusOd").classList.toggle("actief", modus === "onedrive");
+  $("modusSp")?.classList.toggle("actief", modus === "sharepoint");
   $("teamsKeuze").hidden = modus !== "teams";
   $("odKeuze").hidden = modus !== "onedrive";
+  if ($("spKeuzeBed")) $("spKeuzeBed").hidden = modus !== "sharepoint";
   if (bewaar) try { localStorage.setItem("teamsArchief.modus", modus); } catch {}
   if (modus === "onedrive") {
     if (!oneDrive) await laadOneDrive();
     if (stelVoor) await stelOdMapVoor();
+  }
+  if (modus === "sharepoint") {
+    if (!spSites) await laadSharePoint();
+    reden.textContent = "";
   }
   if (laad) await laadMappen();
 }
@@ -415,6 +429,40 @@ async function stelOdMapVoor() {
   }
 }
 
+// ---------- SharePoint: de BED-sites (één per vennootschap) ----------
+
+let spSites = null; // [{id, naam, webUrl}]
+
+async function laadSharePoint() {
+  $("spSite").innerHTML = `<option value="">Sites laden…</option>`;
+  const patroon = new RegExp(config.sharepointSitePatroon || "^BED[-_ ]", "i");
+  const sites = await g.zoekSites(config.sharepointZoekterm || "BED");
+  spSites = sites.filter((s) => patroon.test(s.naam)).sort((a, b) => a.naam.localeCompare(b.naam, "nl"));
+  let vorige = "";
+  try { vorige = localStorage.getItem("teamsArchief.vorigeSp") || ""; } catch {}
+  const standaard = spSites.find((s) => s.id === vorige) || spSites.find((s) => /^BED-Jaraco$/i.test(s.naam)) || spSites[0];
+  $("spSite").innerHTML = spSites.length
+    ? spSites.map((s) => `<option value="${esc(s.id)}">${esc(s.naam)}</option>`).join("")
+    : `<option value="">Geen BED-sites gevonden</option>`;
+  if (standaard) await kiesSpSite(standaard.id, { laad: false });
+}
+
+async function kiesSpSite(siteId, { laad = true, bibId = null } = {}) {
+  $("spSite").value = siteId;
+  $("spBib").innerHTML = "";
+  if (!siteId) return;
+  const bibs = await g.bibliotheken(siteId);
+  $("spBib").innerHTML = bibs.map((b) => `<option value="${esc(b.id)}">${esc(b.name)}</option>`).join("");
+  const docs = bibs.find((b) => b.id === bibId) || bibs.find((b) => /^(documenten|documents|gedeelde documenten|shared documents)$/i.test(b.name)) || bibs[0];
+  if (docs) $("spBib").value = docs.id;
+  $("spBibLabel").style.display = bibs.length < 2 ? "none" : ""; // één bibliotheek: keuze niet tonen
+  if (laad) await laadMappen();
+}
+
+function bewaarVorigeSp() {
+  try { localStorage.setItem("teamsArchief.vorigeSp", $("spSite").value); } catch {}
+}
+
 function bewaarVorigeOd() {
   try { localStorage.setItem("teamsArchief.vorigeOd", $("odMap").value); } catch {}
 }
@@ -445,7 +493,7 @@ function vulSubmapKeuze(el, gewenst) {
   if (invoer) invoer.hidden = true;
   const knop = el.querySelector(".submapKnop");
   if (knop) {
-    const leeg = modus === "teams" ? "(rechtstreeks in de kanaalmap)" : "(rechtstreeks in de gekozen map)";
+    const leeg = modus === "teams" ? "(rechtstreeks in de kanaalmap)" : modus === "sharepoint" ? "(rechtstreeks in de bibliotheek)" : "(rechtstreeks in de gekozen map)";
     knop.innerHTML = `<span>📁</span><span class="pad">${waarde ? esc(waarde.split("/").join(" › ")) : `<i>${leeg}</i>`}</span>` +
       `<span class="wijzig">wijzigen ▾</span>`;
   }
@@ -473,7 +521,7 @@ async function openSubmapBoom(el) {
     label, kiesbaar: true, waarde: pad,
     kinderen: async () => (await g.mapKinderen(basis.driveId, id)).map((m) => knoop(m.id, m.name, pad ? pad + "/" + m.name : m.name)),
   });
-  const wortel = { ...knoop(basis.itemId, modus === "teams" ? "(rechtstreeks in de kanaalmap)" : "(rechtstreeks in de gekozen map)", ""),
+  const wortel = { ...knoop(basis.itemId, modus === "teams" ? "(rechtstreeks in de kanaalmap)" : modus === "sharepoint" ? "(rechtstreeks in de bibliotheek)" : "(rechtstreeks in de gekozen map)", ""),
     icoon: "📂", open: true };
   paneel.innerHTML = "";
   const boomHouder = document.createElement("div");
@@ -535,7 +583,7 @@ async function analyseerMailRest(restId) {
   const geanalyseerd = bruikbaar.map((b) => {
     const isItem = b["@odata.type"] === "#microsoft.graph.itemAttachment";
     const naam = isItem && !/\.(eml|msg)$/i.test(b.name) ? b.name + ".eml" : b.name;
-    const handtekening = b.isInline || (/^image\//.test(b.contentType || "") && b.size < 30000);
+    const handtekening = isHandtekening(b.isInline, b.contentType, b.size);
     return { id: b.id, naam, extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType,
       isItem, handtekening, inhoud: "", grootFormaat: false, buffer: null,
       teLezen: !isItem && !handtekening && b.size <= MAX_ANALYSE && /\.(pdf|docx?m?|dotx|xlsx|xlsm|pptx|txt|csv|eml|html?|xml)$/i.test(naam) };
@@ -563,6 +611,12 @@ function bepaalBestemming(onderwerp, inhoud, geanalyseerd, voorstel) {
     || H.teamMetCode(H.zoekDossiernummers([...sterk, inhoud, ...geanalyseerd.map((b) => b.inhoud || "")].join(" "), config), teams)
     || H.zoekOpUniekeNaam(teams, sterk, zwak, config)
     || zoekOpNaam(teams, [sterk, zwak], config);
+}
+
+// Logo's en iconen uit handtekeningen: klein. Foto's die in de mailtekst geplakt zijn (groot) zijn wel bijlagen.
+function isHandtekening(inline, contentType, grootte) {
+  const beeld = /^image\//.test(contentType || "");
+  return (beeld && grootte < 30000) || (inline && grootte < 100000);
 }
 
 // Fase 2: bijlagen downloaden en lezen (gelijktijdig, maximaal 4 tegelijk)
@@ -720,7 +774,12 @@ async function pasMeestVoorkomendeToe(analyses) {
 
 // Bestemming uit het archief toepassen (team of OneDrive), met de submap waar het gesprek al stond
 async function pasVroegereToe(b, groep) {
-  if (b.soort === "onedrive") {
+  if (b.soort === "sharepoint") {
+    if (!$("modusSp")) return;
+    await zetModus("sharepoint", { laad: false, bewaar: false });
+    if (![...$("spSite").options].some((o) => o.value === b.siteId)) return;
+    await kiesSpSite(b.siteId, { bibId: b.driveId });
+  } else if (b.soort === "onedrive") {
     await kiesOneDriveMap(b.driveId, b.itemId, b.label);
   } else {
     await zetModus("teams", { stelVoor: false, laad: false, bewaar: false });
@@ -766,6 +825,7 @@ async function pasBestemmingToe(best, projectnummer, extra = "") {
     $("bestemmingReden").textContent = projectnummer
       ? `Geen team gevonden voor ${projectnummer} — kies zelf.`
       : "Geen projectnummer van een bestaand team gevonden — kies zelf.";
+    if (modus === "sharepoint") $("bestemmingReden").textContent = "SharePoint: laatst gebruikte site.";
   }
 }
 
@@ -984,7 +1044,7 @@ function toonMailGroep(a, n, totaal) {
   // Afbeeldingen uit handtekeningen (logo's, sociale media-iconen) apart en dichtgeklapt
   let beeldenGroep = null;
   geanalyseerd.forEach((b, i) => {
-    const handtekeningBeeld = b.isInline || (/^image\//.test(b.contentType || "") && b.grootte < 30000);
+    const handtekeningBeeld = isHandtekening(b.isInline, b.contentType, b.grootte);
     if (handtekeningBeeld && !beeldenGroep) {
       beeldenGroep = document.createElement("details");
       beeldenGroep.className = "beelden";
@@ -1161,7 +1221,7 @@ function geefSubmapDoor(groep) {
 async function opslaan() {
   if (!huidig) return;
   if (!keuzeCompleet()) {
-    status(modus === "teams" ? "Kies eerst een team en kanaal." : "OneDrive is nog niet geladen.", true);
+    status(modus === "teams" ? "Kies eerst een team en kanaal." : modus === "sharepoint" ? "Kies eerst een SharePoint-site." : "OneDrive is nog niet geladen.", true);
     return;
   }
   const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
@@ -1213,10 +1273,13 @@ async function opslaan() {
       }
     }
     if (modus === "teams") bewaarVorige($("team").value, $("kanaal").value);
+    else if (modus === "sharepoint") bewaarVorigeSp();
     else bewaarVorigeOd();
     // Onthouden waar dit mailgesprek staat: een volgende mail uit hetzelfde gesprek gaat naar dezelfde plaats
     const plek = modus === "teams"
       ? { soort: "teams", teamId: $("team").value, kanaalId: $("kanaal").value }
+      : modus === "sharepoint"
+      ? { soort: "sharepoint", siteId: $("spSite").value, driveId: map.driveId }
       : { soort: "onedrive", driveId: map.driveId, itemId: map.itemId, label: $("odMap").selectedOptions[0]?.textContent || "OneDrive" };
     for (const groep of huidig.groepen || []) {
       const v = verslag.find((x) => x.item === groep.mailItem && x.url);
