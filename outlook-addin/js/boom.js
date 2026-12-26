@@ -6,8 +6,10 @@
 //   filter: true              toont een zoekveld dat de getoonde mappen filtert
 //   pad: ["Teams", "JU26-30…"] klapt de boom open tot op die map (op naam)
 //   Muis even op een map houden klapt ze één niveau open; klikken op de naam kiest de map.
+//   nieuweMap(knoop, naam)     als opgegeven: elke map krijgt een "+"-knop om er een nieuwe submap in te maken
 
-export function maakBoom(houder, { wortels, opKies, filter = false, pad = [], gekozen = null }) {
+export function maakBoom(houder, { wortels, opKies, filter = false, pad = [], gekozen = null, nieuweMap = null }) {
+  extra = { nieuweMap };
   houder.innerHTML = "";
   houder.classList.add("boom");
   let zoekveld = null;
@@ -25,6 +27,8 @@ export function maakBoom(houder, { wortels, opKies, filter = false, pad = [], ge
   if (pad.length) openPad(knopen, pad).catch(() => {});
   return { zoekveld };
 }
+
+let extra = {};
 
 function tekenKnoop(knoop, ouderPad, ul, opKies, gekozen) {
   const li = document.createElement("li");
@@ -48,6 +52,33 @@ function tekenKnoop(knoop, ouderPad, ul, opKies, gekozen) {
   }
   naam.title = [...ouderPad, knoop.label].join(" › ");
   rij.append(pijl, naam);
+  // "+": nieuwe submap in deze map (enkel bij kiesbare mappen)
+  if (extra.nieuweMap && knoop.kiesbaar) {
+    const nieuw = document.createElement("button");
+    nieuw.type = "button";
+    nieuw.className = "boomNieuw";
+    nieuw.textContent = "+";
+    nieuw.title = "Nieuwe submap maken in " + knoop.label;
+    const maakFn = extra.nieuweMap;
+    nieuw.addEventListener("click", (e) => {
+      e.stopPropagation();
+      if (li.querySelector(":scope > .boomNieuwRij")) return;
+      const vak = document.createElement("div");
+      vak.className = "boomNieuwRij";
+      vak.innerHTML = `<input type="text" placeholder="Naam nieuwe submap" /><button type="button">Maak</button><button type="button" class="annuleer">✕</button>`;
+      rij.after(vak);
+      const invoer = vak.querySelector("input");
+      const bevestig = () => { const n = invoer.value.trim().replace(/[\\/:*?"<>|]+/g, "-"); if (n) maakFn(knoop, n); };
+      vak.querySelector("button").addEventListener("click", bevestig);
+      vak.querySelector(".annuleer").addEventListener("click", () => vak.remove());
+      invoer.addEventListener("keydown", (ev) => {
+        if (ev.key === "Enter") { ev.preventDefault(); bevestig(); }
+        if (ev.key === "Escape") vak.remove();
+      });
+      invoer.focus();
+    });
+    rij.append(nieuw);
+  }
   li.appendChild(rij);
   ul.appendChild(li);
   const padHier = [...ouderPad, knoop.label];

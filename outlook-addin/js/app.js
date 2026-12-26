@@ -1,4 +1,4 @@
-export const VERSIE = "2.1.1";
+export const VERSIE = "2.2.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -62,6 +62,17 @@ document.head.insertAdjacentHTML("beforeend", `<style>
   .nieuweMapRij input { flex: 1; }
   .nieuweMapRij button { padding: 4px 10px; }
   .bezig { color: #616161; font-size: 11px; }
+  .boomNieuw { flex: none; border: 1px solid transparent; background: none; color: var(--accent, #5b5fc7); font-weight: 700;
+    width: 24px; height: 22px; border-radius: 4px; cursor: pointer; visibility: hidden; }
+  .boomRij:hover .boomNieuw, .boomRij.gekozen .boomNieuw { visibility: visible; }
+  .boomNieuw:hover { border-color: var(--accent, #5b5fc7); background: #fff; }
+  .boomNieuwRij { display: flex; gap: 4px; margin: 2px 0 4px 22px; }
+  .boomNieuwRij input { flex: 1; padding: 3px 6px; font: inherit; }
+  .boomNieuwRij button { padding: 2px 8px; }
+  .alleBijlagen { display: flex; align-items: center; gap: 8px; margin: 2px 0 8px; padding: 6px 10px; border-radius: 6px;
+    background: #f0f0fa; font-weight: 600; cursor: pointer; }
+  .alleBijlagen input { width: 16px; height: 16px; margin: 0; }
+  .alleBijlagen .reden { font-weight: 400; }
 </style>`);
 
 // Opmaak van het compacte sleepvenster (hier, zodat taskpane.css niet mee moet veranderen)
@@ -532,9 +543,11 @@ async function openSubmapBoom(el) {
     pad: [wortel.label, ...leesSubmap(el).split("/").filter(Boolean)],
     gekozen: (k) => k.waarde === leesSubmap(el),
     opKies: (k) => kies(k.waarde),
+    // "+" naast een map: nieuwe submap daarin (wordt aangemaakt bij het opslaan)
+    nieuweMap: (k, naam) => kies(k.waarde ? k.waarde + "/" + naam : naam),
   });
   paneel.insertAdjacentHTML("beforeend", `<div class="nieuweMapRij">
-    <input type="text" class="nieuweMapNaam" placeholder="Nieuwe map in de huidige keuze…" />
+    <input type="text" class="nieuweMapNaam" placeholder="Nieuwe submap in de huidige keuze (of klik + naast een map)…" />
     <button type="button" class="secundair">Maak</button></div>`);
   const invoer = paneel.querySelector(".nieuweMapNaam");
   const maak = () => {
@@ -584,7 +597,7 @@ async function analyseerMailRest(restId) {
   const geanalyseerd = bruikbaar.map((b) => {
     const isItem = b["@odata.type"] === "#microsoft.graph.itemAttachment";
     const naam = isItem && !/\.(eml|msg)$/i.test(b.name) ? b.name + ".eml" : b.name;
-    const handtekening = isHandtekening(b.isInline, b.contentType, b.size);
+    const handtekening = isHandtekening(b.isInline, b.contentType, b.size, b.name);
     return { id: b.id, naam, extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType,
       isItem, handtekening, inhoud: "", grootFormaat: false, buffer: null,
       teLezen: !isItem && !handtekening && b.size <= MAX_ANALYSE && /\.(pdf|docx?m?|dotx|xlsx|xlsm|pptx|txt|csv|eml|html?|xml)$/i.test(naam) };
@@ -615,9 +628,14 @@ function bepaalBestemming(onderwerp, inhoud, geanalyseerd, voorstel) {
 }
 
 // Logo's en iconen uit handtekeningen: klein. Foto's die in de mailtekst geplakt zijn (groot) zijn wel bijlagen.
-function isHandtekening(inline, contentType, grootte) {
-  const beeld = /^image\//.test(contentType || "");
-  return (beeld && grootte < 30000) || (inline && grootte < 100000);
+// Ook contactkaarten (.vcf) en beelden met een typische naam (image001.png, facebook_…, linkedin_…, logo…) tellen mee.
+const HANDTEKENING_NAAM = /^(image\d{3}\.|outlook-|facebook|linkedin|instagram|twitter|youtube|tiktok|whatsapp|logo|banner|signature|handtekening|icon|110_|vwbouw_|jamec_|jaraco_)/i;
+function isHandtekening(inline, contentType, grootte, naam = "") {
+  if (/\.vcf$/i.test(naam) || /vcard/i.test(contentType || "")) return true;
+  const beeld = /^image\//.test(contentType || "") || /\.(png|jpe?g|gif|bmp|emz|wmz)$/i.test(naam);
+  if (beeld && HANDTEKENING_NAAM.test(naam) && grootte < 300000) return true;
+  // Banners in handtekeningen kunnen tot ~200 kB zijn; geplakte foto's zijn bijna altijd groter
+  return (beeld && grootte < 30000) || (inline && grootte < 300000);
 }
 
 // Fase 2: bijlagen downloaden en lezen (gelijktijdig, maximaal 4 tegelijk)
@@ -747,7 +765,7 @@ async function laadMail(gegevenRestIds = null) {
     if (mijnLading !== laadTeller) return;
     const groep = huidig.groepen[n];
     groep.mailItem.werkVoorstelBij(a.voorstel.mail);
-    groep.bijlagen.forEach((it, i) => it.werkVoorstelBij(a.voorstel.bijlagen[i]));
+    groep.bijlagen.forEach((it, i) => it.werkVoorstelBij(a.voorstel.bijlagen[it.bronIndex ?? i]));
   }));
   if (mijnLading !== laadTeller) return;
   // Nog geen bestemming en nu wel iets herkend in de bijlagen?
@@ -1042,30 +1060,49 @@ function toonMailGroep(a, n, totaal) {
   });
   huidig.items.push(groep.mailItem);
 
-  // Afbeeldingen uit handtekeningen (logo's, sociale media-iconen) apart en dichtgeklapt
-  let beeldenGroep = null;
-  geanalyseerd.forEach((b, i) => {
-    const handtekeningBeeld = isHandtekening(b.isInline, b.contentType, b.grootte);
-    if (handtekeningBeeld && !beeldenGroep) {
-      beeldenGroep = document.createElement("details");
-      beeldenGroep.className = "beelden";
-      beeldenGroep.innerHTML = "<summary></summary>";
-    }
+  // Handtekeningen (logo's, sociale media-iconen, contactkaarten) worden niet voorgesteld en niet getoond
+  const echte = geanalyseerd.map((b, i) => ({ b, i })).filter(({ b }) => !b.handtekening);
+  const weg = geanalyseerd.length - echte.length;
+
+  // Eén vinkje voor alle bijlagen van deze mail; elke bijlage blijft apart aan/uit te zetten
+  let alle = null;
+  if (echte.length) {
+    alle = document.createElement("label");
+    alle.className = "alleBijlagen";
+    alle.innerHTML = `<input type="checkbox" checked /> Bijlagen opslaan (${echte.length})` +
+      (weg ? `<span class="reden">· ${weg} handtekeningbeeld(en) weggelaten</span>` : "");
+    doel.appendChild(alle);
+  }
+
+  for (const { b, i } of echte) {
     const it = maakItem({
       soort: "bijlage", bron: b, restId, groep,
       naam: veiligeBestandsnaam(b.naam),
-      aan: !handtekeningBeeld,
+      aan: true,
       voorstel: voorstel.bijlagen[i],
       gemeen,
-      doel: handtekeningBeeld ? beeldenGroep : doel,
+      doel,
     });
+    it.bronIndex = i;
     groep.bijlagen.push(it);
     huidig.items.push(it);
-  });
-  if (beeldenGroep) {
-    beeldenGroep.querySelector("summary").textContent =
-      `Afbeeldingen uit handtekening (${beeldenGroep.querySelectorAll(".item").length}) — niet opgeslagen`;
-    doel.appendChild(beeldenGroep);
+  }
+
+  if (alle) {
+    const hoofd = alle.querySelector("input");
+    const vinkjes = () => groep.bijlagen.map((it) => it.el.querySelector(".aan"));
+    const werkBij = () => {
+      const aan = vinkjes().filter((v) => v.checked).length;
+      hoofd.checked = aan === vinkjes().length;
+      hoofd.indeterminate = aan > 0 && aan < vinkjes().length;
+    };
+    hoofd.addEventListener("change", () => {
+      for (const v of vinkjes()) {
+        if (v.checked !== hoofd.checked) { v.checked = hoofd.checked; v.dispatchEvent(new Event("change", { bubbles: true })); }
+      }
+      werkBij();
+    });
+    for (const v of vinkjes()) v.addEventListener("change", werkBij);
   }
 }
 
