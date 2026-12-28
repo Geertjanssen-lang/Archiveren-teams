@@ -1,4 +1,4 @@
-export const VERSIE = "2.2.0";
+export const VERSIE = "2.3.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -73,6 +73,12 @@ document.head.insertAdjacentHTML("beforeend", `<style>
     background: #f0f0fa; font-weight: 600; cursor: pointer; }
   .alleBijlagen input { width: 16px; height: 16px; margin: 0; }
   .alleBijlagen .reden { font-weight: 400; }
+  .naarClaude { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--rand, #d6d6d6); border-radius: 6px; background: #faf7f2; }
+  .naarClaude .rij { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
+  .naarClaude .rij[hidden] { display: none; }
+  .naarClaude .rij > select, .naarClaude .rij > input { flex: 1; min-width: 0; }
+  .naarClaude b { font-size: 13px; }
+  .naarClaude .reden { margin-top: 4px; }
 </style>`);
 
 // Opmaak van het compacte sleepvenster (hier, zodat taskpane.css niet mee moet veranderen)
@@ -123,6 +129,24 @@ function vulSchermAan() {
       `<div id="odKeuze" hidden><label>Map in je OneDrive
          <select id="odMap"><option value="">Mappen laden…</option></select></label></div>`);
   }
+  // Naar Claude sturen (enkel in het sleepvenster op de pc)
+  if (SLEEPMODUS && window.chrome?.webview && !$("naarClaude") && $("opslaan")) {
+    $("opslaan").closest(".acties").insertAdjacentHTML("afterend", `<section id="naarClaude" class="naarClaude">
+      <b>Naar Claude sturen</b> <span class="reden">(de aangevinkte bestanden)</span>
+      <div class="rij"><select id="claudeDoel"></select><button type="button" id="claudeWeg" class="secundair" title="Uit de lijst halen" hidden>✕</button></div>
+      <div class="rij" id="claudeNieuwRij" hidden>
+        <input type="text" id="claudeLink" placeholder="Plak de link van de chat of het project (claude.ai/chat/… of claude.ai/project/…)" />
+      </div>
+      <div class="rij" id="claudeNaamRij" hidden>
+        <input type="text" id="claudeNaam" placeholder="Naam in deze lijst, bv. Droneport of Calculatie" />
+        <button type="button" id="claudeBewaar" class="secundair">Bewaar</button>
+      </div>
+      <div class="rij"><input type="text" id="claudeVraag" placeholder="Vraag aan Claude (optioneel), bv. Vat dit rapport samen" />
+        <button type="button" id="claudeStuur" class="secundair">Versturen</button></div>
+      <div id="claudeUitleg" class="reden"></div>
+    </section>`);
+  }
+
   // Derde knop: opslaan op een SharePoint-site (de BED-sites per vennootschap)
   if ($("modusOd") && !$("modusSp")) {
     $("modusOd").insertAdjacentHTML("afterend", `<button type="button" id="modusSp" role="tab">SharePoint</button>`);
@@ -194,6 +218,7 @@ async function start() {
   if (vorigeModus === "onedrive" || (vorigeModus === "sharepoint" && $("modusSp"))) await zetModus(vorigeModus, { bewaar: false });
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
   $("bestemmingKnop")?.addEventListener("click", () => openBestemmingBoom());
+  if ($("naarClaude")) richtNaarClaudeIn();
   toonBestemming();
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
@@ -438,6 +463,117 @@ async function stelOdMapVoor() {
   } else {
     $("bestemmingReden").textContent = $("odMap").value ? "OneDrive: laatst gebruikte map." : "Kies een map in je OneDrive.";
   }
+}
+
+// ---------- Naar Claude sturen (sleepvenster) ----------
+// Nieuwe chat: de bestanden gaan mee in de link. Bestaande chat of project: Claude laat geen bestanden
+// meegeven in een link; het venster zet ze op het klembord en je plakt ze met Ctrl+V.
+
+const CLAUDE_SLEUTEL = "teamsArchief.claudeDoelen";
+const leesClaudeDoelen = () => { try { return JSON.parse(localStorage.getItem(CLAUDE_SLEUTEL) || "[]"); } catch { return []; } };
+const bewaarClaudeDoelen = (l) => { try { localStorage.setItem(CLAUDE_SLEUTEL, JSON.stringify(l)); } catch {} };
+
+function vulClaudeDoelen(kies = null) {
+  const doelen = leesClaudeDoelen();
+  $("claudeDoel").innerHTML = `<option value="nieuw">Nieuwe chat (bestanden gaan meteen mee)</option>` +
+    doelen.map((d, i) => `<option value="${i}">${d.soort === "project" ? "Project" : "Chat"}: ${esc(d.naam)}</option>`).join("") +
+    `<option value="toevoegen">+ Bestaande chat of project toevoegen…</option>`;
+  $("claudeDoel").value = kies ?? (localStorage.getItem("teamsArchief.claudeLaatste") || "nieuw");
+  if (!$("claudeDoel").value) $("claudeDoel").value = "nieuw";
+  werkClaudeKeuzeBij();
+}
+
+function werkClaudeKeuzeBij() {
+  const v = $("claudeDoel").value;
+  const toevoegen = v === "toevoegen";
+  $("claudeNieuwRij").hidden = !toevoegen;
+  $("claudeNaamRij").hidden = !toevoegen;
+  $("claudeWeg").hidden = !/^\d+$/.test(v);
+  $("claudeStuur").disabled = toevoegen;
+  $("claudeUitleg").textContent = v === "nieuw"
+    ? "Claude opent een nieuwe chat met de bestanden al toegevoegd."
+    : toevoegen ? "Open de chat of het project in Claude, kopieer de link uit de adresbalk (of via Delen › Link kopiëren) en plak die hier."
+    : "Claude opent deze chat of dit project. De bestanden staan klaar op het klembord: klik in het invoerveld en druk Ctrl+V.";
+  try { if (!toevoegen) localStorage.setItem("teamsArchief.claudeLaatste", v); } catch {}
+}
+
+// Link uit claude.ai omzetten naar een claude://-link voor Claude Desktop
+function claudeLinkVan(tekst) {
+  const m = /(chat|project)\/([0-9a-f-]{20,})/i.exec(tekst || "");
+  return m ? { soort: m[1].toLowerCase(), link: `claude://claude.ai/${m[1].toLowerCase()}/${m[2]}` } : null;
+}
+
+function richtNaarClaudeIn() {
+  vulClaudeDoelen();
+  $("claudeDoel").addEventListener("change", werkClaudeKeuzeBij);
+  $("claudeBewaar").addEventListener("click", () => {
+    const l = claudeLinkVan($("claudeLink").value);
+    if (!l) { $("claudeUitleg").textContent = "Dat is geen link van een Claude-chat of -project (die bevat /chat/… of /project/…)."; return; }
+    const doelen = leesClaudeDoelen();
+    doelen.push({ ...l, naam: $("claudeNaam").value.trim() || (l.soort === "project" ? "Project" : "Chat") + " " + (doelen.length + 1) });
+    bewaarClaudeDoelen(doelen);
+    $("claudeLink").value = ""; $("claudeNaam").value = "";
+    vulClaudeDoelen(String(doelen.length - 1));
+  });
+  $("claudeWeg").addEventListener("click", () => {
+    const doelen = leesClaudeDoelen();
+    doelen.splice(Number($("claudeDoel").value), 1);
+    bewaarClaudeDoelen(doelen);
+    vulClaudeDoelen("nieuw");
+  });
+  $("claudeStuur").addEventListener("click", () => stuurNaarClaude().catch(toonFout));
+  window.chrome.webview.addEventListener("message", (e) => {
+    const t = String(e.data || "");
+    if (!t.startsWith("naarClaude:")) return;
+    clearTimeout(claudeWacht);
+    $("claudeStuur").disabled = false;
+    if (t.startsWith("naarClaude:ok")) {
+      const n = t.split(":")[2];
+      status($("claudeDoel").value === "nieuw"
+        ? `Claude geopend met ${n} bestand(en). Je kan hier nog altijd opslaan.`
+        : `Claude geopend. Klik in het invoerveld van Claude en druk Ctrl+V om de ${n} bestand(en) toe te voegen.`);
+    } else {
+      status("Naar Claude sturen mislukt: " + t.slice("naarClaude:fout:".length), true);
+    }
+  });
+}
+
+let claudeWacht = null;
+const naarBase64 = (buffer) => {
+  const bytes = new Uint8Array(buffer);
+  let s = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+  return btoa(s);
+};
+
+async function stuurNaarClaude() {
+  if (!huidig) { status("Sleep eerst een bestand of mail in het venster.", true); return; }
+  const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
+  if (!gekozen.length) { status("Niets aangevinkt om naar Claude te sturen.", true); return; }
+  const v = $("claudeDoel").value;
+  const doel = v === "nieuw" ? { soort: "nieuw", link: "" } : leesClaudeDoelen()[Number(v)];
+  if (!doel) { status("Kies een chat of project.", true); return; }
+  $("claudeStuur").disabled = true;
+  const delen = [];
+  let totaal = 0;
+  for (const [n, item] of gekozen.entries()) {
+    const naam = veiligeBestandsnaam(item.el.querySelector(".bestandsnaam").value);
+    status(`Klaarzetten voor Claude ${n + 1}/${gekozen.length}: ${naam}`);
+    const buffer = item.soort === "mail"
+      ? await g.haalMailMime(item.restId)
+      : item.bron.buffer || await g.haalBijlage(item.restId, item.bron.id);
+    totaal += buffer.byteLength;
+    if (totaal > 60 * 1024 * 1024) { $("claudeStuur").disabled = false; status("Samen groter dan 60 MB: vink enkele bestanden uit.", true); return; }
+    delen.push(naam.replace(/[\t\n]/g, " ") + "\t" + naarBase64(buffer));
+  }
+  const vraag = naarBase64(new TextEncoder().encode($("claudeVraag").value.trim()));
+  status("Claude openen…");
+  window.chrome.webview.postMessage(["naarClaude", doel.soort === "nieuw" ? "nieuw" : "link", doel.link, vraag, ...delen].join("\n"));
+  // Oudere vensters kennen dit bericht niet: dan komt er geen antwoord
+  claudeWacht = setTimeout(() => {
+    $("claudeStuur").disabled = false;
+    status("Het venster antwoordt niet. Installeer het venster opnieuw (nieuwe versie nodig voor 'Naar Claude').", true);
+  }, 15000);
 }
 
 // ---------- SharePoint: de BED-sites (één per vennootschap) ----------
