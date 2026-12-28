@@ -4,10 +4,13 @@
 // Wordt bij de installatie op de pc zelf gecompileerd (C# 5, .NET Framework 4.x).
 
 using System;
+using System.Collections.Generic;
+using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Text;
 using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Web.WebView2.Core;
@@ -162,6 +165,54 @@ namespace TeamsArchief
             catch { return; }
             if (bericht == "grootte:klein") ZetGrootte(false);
             else if (bericht == "grootte:groot") ZetGrootte(true);
+            else if (bericht.StartsWith("naarClaude\n")) NaarClaude(bericht);
+        }
+
+        // Bestanden naar Claude Desktop sturen.
+        // Bericht: "naarClaude" \n doel (nieuw|link) \n link \n vraag (base64) \n naam TAB inhoud (base64) \n ...
+        // Nieuwe chat: de bestanden worden meegegeven in de link (claude://cowork/new?file=...).
+        // Bestaande chat of project: Claude laat geen bestanden meegeven in de link; ze komen op het klembord (Ctrl+V).
+        void NaarClaude(string bericht)
+        {
+            try
+            {
+                string[] r = bericht.Split('\n');
+                string doel = r[1], link = r[2];
+                string vraag = Encoding.UTF8.GetString(Convert.FromBase64String(r[3]));
+                string map = Path.Combine(Path.GetTempPath(), "TeamsArchief naar Claude", DateTime.Now.ToString("yyyyMMdd-HHmmss"));
+                Directory.CreateDirectory(map);
+                StringCollection klembord = new StringCollection();
+                List<string> paden = new List<string>();
+                for (int i = 4; i < r.Length; i++)
+                {
+                    if (r[i].Length == 0) continue;
+                    int tab = r[i].IndexOf('\t');
+                    if (tab < 1) continue;
+                    string naam = r[i].Substring(0, tab);
+                    foreach (char c in Path.GetInvalidFileNameChars()) naam = naam.Replace(c, '_');
+                    string pad = Path.Combine(map, naam);
+                    File.WriteAllBytes(pad, Convert.FromBase64String(r[i].Substring(tab + 1)));
+                    klembord.Add(pad);
+                    paden.Add(pad);
+                }
+                string url;
+                if (doel == "nieuw")
+                {
+                    url = "claude://cowork/new?q=" + Uri.EscapeDataString(vraag);
+                    foreach (string p in paden) url += "&file=" + Uri.EscapeDataString(p);
+                }
+                else
+                {
+                    url = link + (vraag.Length > 0 ? (link.Contains("?") ? "&" : "?") + "q=" + Uri.EscapeDataString(vraag) : "");
+                    if (klembord.Count > 0) Clipboard.SetFileDropList(klembord);
+                }
+                Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
+                web.CoreWebView2.PostWebMessageAsString("naarClaude:ok:" + paden.Count);
+            }
+            catch (Exception ex)
+            {
+                try { web.CoreWebView2.PostWebMessageAsString("naarClaude:fout:" + ex.Message); } catch { }
+            }
         }
 
         // Aanmelden bij Microsoft heeft ruimte nodig
