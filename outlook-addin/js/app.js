@@ -1,4 +1,4 @@
-export const VERSIE = "2.5.0";
+export const VERSIE = "2.6.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -163,11 +163,65 @@ function luisterNaarVenster() {
   }, 60 * 60 * 1000);
 }
 
-// Knop in Outlook: opent deze mail in het sleepvenster. Een invoegtoepassing mag zelf geen programma starten;
-// open.html doet dat vanuit de browser.
-function openInSleepvenster() {
+// ---------- Knop in Outlook: de mail doorgeven aan het venster dat al openstaat ----------
+// Het venster luistert op deze pc (enkel 127.0.0.1) en aanvaardt enkel verzoeken van deze site.
+// Lukt het, dan sluit het paneel in Outlook. Is er geen venster (andere pc, Mac), dan werkt het paneel zelf zoals altijd.
+const VENSTER = "http://127.0.0.1:47815/";
+const VENSTER_GEKEND = "teamsArchief.vensterGekend"; // op deze pc al eens gelukt
+const OP_WINDOWS = /Windows/i.test(navigator.userAgent);
+
+async function vraagVenster(pad, inhoud, ms) {
+  try {
+    const r = await fetch(VENSTER + pad, { method: "POST", body: inhoud, signal: AbortSignal.timeout(ms), cache: "no-store" });
+    return r.ok && (await r.text()) === "ok";
+  } catch { return false; }
+}
+
+function sluitPaneel() {
+  status("Geopend in het venster Archiveren naar Teams.");
+  try { Office.context.ui.closeContainer(); } catch (e) { console.warn("Paneel sluiten niet ondersteund", e); }
+}
+
+async function geefAanVenster(ids, ms = 30000) { // ruim: de eerste keer vraagt de browser toestemming
+  if (!(await vraagVenster("mail", ids.join(","), ms))) return false;
+  try { localStorage.setItem(VENSTER_GEKEND, "1"); } catch {}
+  sluitPaneel();
+  return true;
+}
+
+// Venster staat niet open maar is hier wel geïnstalleerd: starten met deze mail en wachten tot het antwoordt
+async function startVenster(ids) {
+  const a = document.createElement("a");
+  a.href = "teamsarchief://mail/" + encodeURIComponent(ids.join(","));
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  for (let i = 0; i < 15; i++) {
+    await new Promise((ok) => setTimeout(ok, 1000));
+    if (await vraagVenster("ping", "", 1000)) { sluitPaneel(); return true; }
+  }
+  return false;
+}
+
+// Bij het openen van het paneel. Geeft true als het venster de mail overgenomen heeft.
+// Pas nadat "Openen in het venster" één keer gelukt is: wie het venster niet heeft, krijgt zo geen toestemmingsvraag.
+async function probeerVenster() {
+  let gekend = false;
+  try { gekend = localStorage.getItem(VENSTER_GEKEND) === "1"; } catch {}
+  if (!OP_WINDOWS || !gekend) return false;
+  const ids = await geselecteerdeMails();
+  if (!ids.length) return false;
+  status("Mail openen in het venster…");
+  const poging = geefAanVenster(ids).then((gelukt) => gelukt || startVenster(ids));
+  // Niet langer dan 2 s op wachten: intussen laadt het paneel gewoon verder
+  return Promise.race([poging, new Promise((ok) => setTimeout(() => ok(false), 2000))]);
+}
+
+async function openInSleepvenster() {
   const ids = (huidig?.groepen || []).map((x) => x.restId).filter(Boolean);
   if (!ids.length) { status("Selecteer een e-mail.", true); return; }
+  status("Mail openen in het venster… Vraagt de browser toestemming, kies dan Toestaan.");
+  if (await geefAanVenster(ids)) return;
   const url = new URL("open.html", location.href).href.split("?")[0] + "?mail=" + encodeURIComponent(ids.join(","));
   try { Office.context.ui.openBrowserWindow(url); } catch { window.open(url, "_blank"); }
 }
@@ -222,8 +276,8 @@ function vulSchermAan() {
   // In Outlook zelf: de mail openen in het sleepvenster, waar "Naar Claude sturen" wel kan
   if (!SLEEPMODUS && /Windows/i.test(navigator.userAgent) && !$("naarVenster") && $("opslaan")) {
     $("opslaan").closest(".acties").insertAdjacentHTML("afterend", `<section class="naarClaude">
-      <button type="button" id="naarVenster" class="secundair">Naar Claude sturen…</button>
-      <div class="reden">Opent deze mail met alle bijlagen in het sleepvenster op je pc. Daar kies je de chat of het project.</div>
+      <button type="button" id="naarVenster" class="secundair">Openen in het venster…</button>
+      <div class="reden">Opent deze mail met alle bijlagen in het venster op je pc. Daar kan je archiveren of naar Claude sturen. Na de eerste keer gebeurt dat vanzelf.</div>
     </section>`);
   }
 
@@ -263,6 +317,7 @@ async function start() {
     if (!Office.context.requirements.isSetSupported("NestedAppAuth", "1.1")) {
       throw new Error("Deze Outlook-versie ondersteunt de aanmelding niet. Werk Outlook bij of gebruik de nieuwe Outlook / Outlook op het web.");
     }
+    if (await probeerVenster().catch((e) => { console.warn(e); return false; })) return;
     await g.initAuth(config.clientId, config.tenantId, Office.context.mailbox.userProfile.emailAddress);
   }
 
@@ -299,7 +354,7 @@ async function start() {
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
   $("bestemmingKnop")?.addEventListener("click", () => openBestemmingBoom());
   if ($("naarClaude")) richtNaarClaudeIn();
-  $("naarVenster")?.addEventListener("click", openInSleepvenster);
+  $("naarVenster")?.addEventListener("click", () => openInSleepvenster().catch(toonFout));
   toonBestemming();
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
@@ -619,7 +674,10 @@ function richtNaarClaudeIn() {
     } else if (t === "naarClaude:verstuurt") {
       meldClaude("Bestanden in Claude geplakt; ze worden zo dadelijk verstuurd. Even niet typen of klikken…");
     } else if (t === "naarClaude:verstuurd") {
-      meldClaude("✓ In Claude op verzenden gedrukt. Je kan hier nog altijd opslaan.");
+      meldClaude("✓ In Claude op verzenden gedrukt. Dit venster wordt zo dadelijk weer klein; klik in het formulier als je ook nog wil opslaan.");
+      // Zoals na opslaan: terug naar het kleine venster, tenzij je intussen verder werkt in het formulier
+      const terug = klaarTimer = setTimeout(() => { if (klaarTimer === terug) toonSleepzone("✓ Laatst: naar Claude verstuurd"); }, 5000);
+      $("formulier").addEventListener("pointerdown", () => clearTimeout(terug), { once: true });
     } else if (t === "naarClaude:niet-verstuurd") {
       meldClaude("De bestanden staan in Claude, maar het automatisch versturen is gestopt omdat je intussen zelf iets deed. Klik in Claude op de verzendknop.", true);
     } else if (t === "naarClaude:geplakt") {

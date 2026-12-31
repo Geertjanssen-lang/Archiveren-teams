@@ -9,6 +9,8 @@ using System.Collections.Specialized;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -36,7 +38,8 @@ namespace TeamsArchief
         static void Main(string[] args)
         {
             string mail = Venster.MailUitLink(args.Length > 0 ? args[0] : null);
-            bool nieuw;
+            bool nieuw, herstart = false;
+            DateTime begin = DateTime.Now;
             using (Mutex slot = new Mutex(true, "Jaraco.TeamsArchief.Sleepvenster", out nieuw))
             {
                 if (!nieuw)
@@ -48,8 +51,12 @@ namespace TeamsArchief
                 ZetScherpeWeergave();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Venster(mail));
+                Venster venster = new Venster(mail);
+                Application.Run(venster);
+                herstart = venster.Herstarten && (DateTime.Now - begin).TotalSeconds > 60;
+                slot.ReleaseMutex();
             }
+            if (herstart) Process.Start(Application.ExecutablePath);
         }
     }
 
@@ -127,6 +134,7 @@ namespace TeamsArchief
 
         protected override void WndProc(ref Message m)
         {
+            if (m.Msg == WM_SYSCOMMAND && (m.WParam.ToInt64() & 0xFFF0) == MENU_AFSLUITEN) { SluitEcht(); return; }
             if (m.Msg == WM_COPYDATA)
             {
                 CopyData d = (CopyData)Marshal.PtrToStructure(m.LParam, typeof(CopyData));
@@ -194,7 +202,143 @@ namespace TeamsArchief
 
             Load += VensterGeladen;
             ResizeEnd += delegate { OnthoudHoogte(); };
-            FormClosing += delegate { BewaarInstellingen(); };
+            FormClosing += Sluiten;
+            Resize += delegate
+            {
+                // Tijdens het minimaliseren gevraagd om klein te worden: pas doen als het venster terugkomt
+                if (kleinNaHerstel && WindowState == FormWindowState.Normal) { kleinNaHerstel = false; ZetGrootte(false); }
+            };
+        }
+
+        // ---------- Altijd actief: het kruisje minimaliseert ----------
+        // Echt stoppen: rechtsklik op de titelbalk > "Venster volledig afsluiten". Afsluiten van Windows,
+        // Taakbeheer en het installatiescript blijven gewoon werken.
+
+        public bool Herstarten = false;
+        bool echtSluiten = false;
+        bool kleinNaHerstel = false;
+        const int WM_SYSCOMMAND = 0x0112;
+        const int MENU_AFSLUITEN = 0x1F10;
+        [DllImport("user32.dll")] static extern IntPtr GetSystemMenu(IntPtr venster, bool herstel);
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern bool AppendMenu(IntPtr menu, int soort, IntPtr id, string tekst);
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            IntPtr menu = GetSystemMenu(Handle, false);
+            AppendMenu(menu, 0x800, IntPtr.Zero, null);   // scheidingslijn
+            AppendMenu(menu, 0, new IntPtr(MENU_AFSLUITEN), "Venster volledig afsluiten");
+        }
+
+        void Sluiten(object sender, FormClosingEventArgs e)
+        {
+            if (e.CloseReason == CloseReason.UserClosing && !echtSluiten)
+            {
+                e.Cancel = true;
+                WindowState = FormWindowState.Minimized;
+                return;
+            }
+            BewaarInstellingen();
+        }
+
+        void SluitEcht() { echtSluiten = true; Close(); }
+
+        // ---------- Mail ontvangen van de knop in Outlook ----------
+        // Luistert enkel op deze pc (127.0.0.1) en antwoordt enkel aan de eigen site. Er valt niets op te vragen:
+        // het enige wat een verzoek kan, is een mail van de aangemelde gebruiker in het formulier tonen.
+
+        const int Poort = 47815;
+        const string EigenHerkomst = "https://geertjanssen-lang.github.io";
+
+        void StartLuisteren()
+        {
+            Thread t = new Thread(Luister);
+            t.IsBackground = true;
+            t.Start();
+        }
+
+        void Luister()
+        {
+            TcpListener luisteraar = null;
+            while (luisteraar == null)
+            {
+                try
+                {
+                    TcpListener l = new TcpListener(IPAddress.Loopback, Poort);
+                    l.Start();
+                    luisteraar = l;
+                }
+                catch { Thread.Sleep(3000); }   // poort nog bezet (bv. net na een herinstallatie): opnieuw proberen
+            }
+            while (true)
+            {
+                TcpClient klant;
+                try { klant = luisteraar.AcceptTcpClient(); }
+                catch { Thread.Sleep(500); continue; }
+                ThreadPool.QueueUserWorkItem(delegate { using (klant) { try { Beantwoord(klant); } catch { } } });
+            }
+        }
+
+        void Beantwoord(TcpClient klant)
+        {
+            klant.ReceiveTimeout = 3000;
+            klant.SendTimeout = 3000;
+            NetworkStream stroom = klant.GetStream();
+            MemoryStream alles = new MemoryStream();
+            byte[] deel = new byte[4096];
+            string kop = null;
+            int lengte = 0, begin = 0;
+            while (kop == null || alles.Length < begin + lengte)
+            {
+                int n = stroom.Read(deel, 0, deel.Length);
+                if (n <= 0 || alles.Length + n > 40000) return;
+                alles.Write(deel, 0, n);
+                if (kop != null) continue;
+                string tekst = Encoding.ASCII.GetString(alles.ToArray());
+                int eind = tekst.IndexOf("\r\n\r\n");
+                if (eind < 0) continue;
+                kop = tekst.Substring(0, eind);
+                begin = eind + 4;
+                if (!int.TryParse(KopWaarde(kop, "Content-Length") ?? "0", out lengte) || lengte < 0 || lengte > 16000) return;
+            }
+            string[] eersteRegel = kop.Split('\r')[0].Split(' ');
+            if (eersteRegel.Length < 2) return;
+            bool vertrouwd = KopWaarde(kop, "Origin") == EigenHerkomst && KopWaarde(kop, "Host") == "127.0.0.1:" + Poort;
+            string antwoord = "nee", code = "403 Forbidden";
+            if (vertrouwd && eersteRegel[0] == "OPTIONS") { code = "204 No Content"; antwoord = ""; }
+            else if (vertrouwd && eersteRegel[0] == "POST")
+            {
+                string inhoud = Encoding.ASCII.GetString(alles.ToArray(), begin, lengte);
+                string id = eersteRegel[1] == "/mail" ? MailUitLink("teamsarchief://mail/" + inhoud) : null;
+                if (id != null) BeginInvoke((MethodInvoker)delegate { OntvangMail(id); });
+                bool goed = id != null || eersteRegel[1] == "/ping";
+                code = goed ? "200 OK" : "400 Bad Request";
+                antwoord = goed ? "ok" : "nee";
+            }
+            string uit = "HTTP/1.1 " + code + "\r\nContent-Type: text/plain\r\nContent-Length: " + antwoord.Length +
+                "\r\nCache-Control: no-store\r\nConnection: close\r\n" +
+                (vertrouwd ? "Access-Control-Allow-Origin: " + EigenHerkomst + "\r\nVary: Origin\r\nAccess-Control-Allow-Methods: POST\r\n" +
+                    "Access-Control-Allow-Private-Network: true\r\nAccess-Control-Allow-Local-Network: true\r\n" : "") + "\r\n" + antwoord;
+            byte[] b = Encoding.ASCII.GetBytes(uit);
+            stroom.Write(b, 0, b.Length);
+        }
+
+        static string KopWaarde(string kop, string naam)
+        {
+            foreach (string r in kop.Split('\n'))
+            {
+                int p = r.IndexOf(':');
+                if (p > 0 && string.Equals(r.Substring(0, p).Trim(), naam, StringComparison.OrdinalIgnoreCase)) return r.Substring(p + 1).Trim();
+            }
+            return null;
+        }
+
+        void OntvangMail(string id)
+        {
+            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            SetForegroundWindow(Handle);
+            wachtendeMail = id;
+            GeefMailDoor();
         }
 
         async void VensterGeladen(object sender, EventArgs e)
@@ -209,7 +353,7 @@ namespace TeamsArchief
                     "Het venster kan niet starten omdat Microsoft Edge WebView2 ontbreekt.\n\n" +
                     "Installeer de 'WebView2 Runtime' via https://go.microsoft.com/fwlink/p/?LinkId=2124703 en probeer opnieuw.\n\n" +
                     fout.Message, Titel, MessageBoxButtons.OK, MessageBoxIcon.Error);
-                Close();
+                SluitEcht();
                 return;
             }
             CoreWebView2 kern = web.CoreWebView2;
@@ -218,7 +362,15 @@ namespace TeamsArchief
             kern.WebMessageReceived += BerichtOntvangen;
             kern.NewWindowRequested += NieuwVensterGevraagd;
             kern.NavigationStarting += NavigatieStart;
+            kern.ProcessFailed += delegate(object s, CoreWebView2ProcessFailedEventArgs f)
+            {
+                // De pagina is vastgelopen: herladen; is de hele browser weg: het venster opnieuw starten
+                if (f.ProcessFailedKind == CoreWebView2ProcessFailedKind.BrowserProcessExited) { Herstarten = true; SluitEcht(); }
+                else if (f.ProcessFailedKind == CoreWebView2ProcessFailedKind.RenderProcessExited)
+                    BeginInvoke((MethodInvoker)delegate { paginaKlaar = false; kern.Navigate(Adres); });
+            };
             kern.Navigate(Adres);
+            StartLuisteren();
         }
 
         // De pagina vraagt een klein (sleepzone) of groot (formulier) venster
@@ -389,7 +541,12 @@ namespace TeamsArchief
 
         void ZetGrootte(bool nieuwGroot)
         {
-            if (WindowState == FormWindowState.Minimized) WindowState = FormWindowState.Normal;
+            if (WindowState == FormWindowState.Minimized)
+            {
+                if (!nieuwGroot) { kleinNaHerstel = groot; return; }   // geminimaliseerd laten
+                kleinNaHerstel = false;
+                WindowState = FormWindowState.Normal;
+            }
             if (nieuwGroot == groot) return;
             Rectangle werk = Screen.FromControl(this).WorkingArea;
             if (nieuwGroot) { topKlein = Top; linksKlein = Left; }
