@@ -33,21 +33,22 @@ namespace TeamsArchief
         }
 
         [STAThread]
-        static void Main()
+        static void Main(string[] args)
         {
+            string mail = Venster.MailUitLink(args.Length > 0 ? args[0] : null);
             bool nieuw;
             using (Mutex slot = new Mutex(true, "Jaraco.TeamsArchief.Sleepvenster", out nieuw))
             {
                 if (!nieuw)
                 {
                     // Draait al: dat venster naar voren halen in plaats van een tweede te openen
-                    Venster.BrengBestaandNaarVoren();
+                    Venster.BrengBestaandNaarVoren(mail);
                     return;
                 }
                 ZetScherpeWeergave();
                 Application.EnableVisualStyles();
                 Application.SetCompatibleTextRenderingDefault(false);
-                Application.Run(new Venster());
+                Application.Run(new Venster(mail));
             }
         }
     }
@@ -80,18 +81,81 @@ namespace TeamsArchief
 
         int Px(int waarde) { return (int)Math.Round(waarde * schaal); }
 
-        public static void BrengBestaandNaarVoren()
+        public static void BrengBestaandNaarVoren(string mail)
         {
             IntPtr h = FindWindow(null, Titel);
             if (h != IntPtr.Zero)
             {
                 ShowWindow(h, 9); // SW_RESTORE
                 SetForegroundWindow(h);
+                if (mail == null) return;
+                CopyData d = new CopyData();
+                d.Merk = MailMerk;
+                d.Lengte = mail.Length * 2;
+                d.Inhoud = Marshal.StringToHGlobalUni(mail);
+                try { SendMessage(h, WM_COPYDATA, IntPtr.Zero, ref d); }
+                finally { Marshal.FreeHGlobal(d.Inhoud); }
             }
         }
 
-        public Venster()
+        // Link van de knop in Outlook of in het bedrijfsportaal: teamsarchief://mail/<id>[,<id>...]
+        // Enkel tekens die in een mail-ID voorkomen worden aanvaard; de link kan niets anders dan een mail tonen.
+        public static string MailUitLink(string link)
         {
+            const string begin = "teamsarchief://mail/";
+            if (link == null || !link.StartsWith(begin, StringComparison.OrdinalIgnoreCase)) return null;
+            string id;
+            try { id = Uri.UnescapeDataString(link.Substring(begin.Length)).Trim().TrimEnd('/'); }
+            catch { return null; }
+            if (id.Length < 20 || id.Length > 8000) return null;
+            foreach (char c in id)
+                if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || "-_=+/,".IndexOf(c) >= 0)) return null;
+            return id;
+        }
+
+        const int WM_COPYDATA = 0x004A;
+        static readonly IntPtr MailMerk = new IntPtr(0x4A415241);
+
+        [StructLayout(LayoutKind.Sequential)]
+        struct CopyData { public IntPtr Merk; public int Lengte; public IntPtr Inhoud; }
+
+        [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+        static extern IntPtr SendMessage(IntPtr venster, int bericht, IntPtr w, ref CopyData l);
+
+        string wachtendeMail;        // nog door te geven aan de pagina
+        bool paginaKlaar = false;    // de pagina is aangemeld en luistert
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_COPYDATA)
+            {
+                CopyData d = (CopyData)Marshal.PtrToStructure(m.LParam, typeof(CopyData));
+                if (d.Merk == MailMerk && d.Lengte > 0 && d.Lengte <= 16000)
+                {
+                    string id = MailUitLink("teamsarchief://mail/" + Marshal.PtrToStringUni(d.Inhoud, d.Lengte / 2));
+                    if (id != null)
+                    {
+                        wachtendeMail = id;
+                        BeginInvoke((MethodInvoker)GeefMailDoor);
+                    }
+                    m.Result = new IntPtr(1);
+                    return;
+                }
+            }
+            base.WndProc(ref m);
+        }
+
+        void GeefMailDoor()
+        {
+            if (!paginaKlaar || wachtendeMail == null) return;   // de pagina meldt zelf wanneer ze klaar is
+            string id = wachtendeMail;
+            wachtendeMail = null;
+            web.CoreWebView2.PostWebMessageAsString("mail:" + id);
+        }
+
+        public Venster(string mail)
+        {
+            wachtendeMail = mail;
             map = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "TeamsArchief");
             Directory.CreateDirectory(map);
             instellingen = Path.Combine(map, "venster.txt");
@@ -165,7 +229,49 @@ namespace TeamsArchief
             catch { return; }
             if (bericht == "grootte:klein") ZetGrootte(false);
             else if (bericht == "grootte:groot") ZetGrootte(true);
+            else if (bericht == "klaar:mail") { paginaKlaar = true; GeefMailDoor(); }
             else if (bericht.StartsWith("naarClaude\n")) NaarClaude(bericht);
+        }
+
+        [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+        [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);
+
+        static void DrukCtrlV()
+        {
+            const byte CTRL = 0x11, V = 0x56;
+            const uint LOS = 0x0002;
+            keybd_event(CTRL, 0, 0, UIntPtr.Zero);
+            keybd_event(V, 0, 0, UIntPtr.Zero);
+            keybd_event(V, 0, LOS, UIntPtr.Zero);
+            keybd_event(CTRL, 0, LOS, UIntPtr.Zero);
+        }
+
+        static bool ClaudeVooraan()
+        {
+            try
+            {
+                uint pid;
+                GetWindowThreadProcessId(GetForegroundWindow(), out pid);
+                return Process.GetProcessById((int)pid).ProcessName.ToLowerInvariant().Contains("claude");
+            }
+            catch { return false; }
+        }
+
+        // Wacht (max. 15 s) tot Claude het actieve venster is, laat de chat laden en plakt dan. Nooit in een ander programma.
+        void PlakInClaude()
+        {
+            for (int i = 0; i < 60 && !ClaudeVooraan(); i++) Thread.Sleep(250);
+            if (!ClaudeVooraan()) { Melding("naarClaude:niet-geplakt"); return; }
+            Thread.Sleep(2500);
+            if (!ClaudeVooraan()) { Melding("naarClaude:niet-geplakt"); return; }
+            try { DrukCtrlV(); Melding("naarClaude:geplakt"); }
+            catch { Melding("naarClaude:niet-geplakt"); }
+        }
+
+        void Melding(string tekst)
+        {
+            try { BeginInvoke((MethodInvoker)(() => web.CoreWebView2.PostWebMessageAsString(tekst))); } catch { }
         }
 
         // Bestanden naar Claude Desktop sturen.
@@ -207,7 +313,10 @@ namespace TeamsArchief
                     if (klembord.Count > 0) Clipboard.SetFileDropList(klembord);
                 }
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                web.CoreWebView2.PostWebMessageAsString("naarClaude:ok:" + paden.Count);
+                // Bestaande chat of project: zodra Claude vooraan staat, de bestanden zelf plakken (Ctrl+V)
+                bool plakken = doel != "nieuw" && paden.Count > 0;
+                if (plakken) new Thread(PlakInClaude) { IsBackground = true }.Start();
+                web.CoreWebView2.PostWebMessageAsString("naarClaude:ok:" + paden.Count + ":" + (plakken ? "plakt" : "nieuw"));
             }
             catch (Exception ex)
             {
@@ -218,6 +327,7 @@ namespace TeamsArchief
         // Aanmelden bij Microsoft heeft ruimte nodig
         void NavigatieStart(object sender, CoreWebView2NavigationStartingEventArgs e)
         {
+            paginaKlaar = false;
             if (!e.Uri.StartsWith(EigenSite, StringComparison.OrdinalIgnoreCase)) ZetGrootte(true);
         }
 

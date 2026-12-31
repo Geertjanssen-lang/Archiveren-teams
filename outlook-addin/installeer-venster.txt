@@ -75,6 +75,13 @@ try {
         $lnk.Save()
     }
 
+    Stap 'Link teamsarchief:// koppelen (knoppen in Outlook en bedrijfsportaal, enkel voor deze gebruiker)'
+    $sleutel = 'HKCU:\Software\Classes\teamsarchief'
+    New-Item -Path "$sleutel\shell\open\command" -Force | Out-Null
+    Set-Item -Path $sleutel -Value 'URL:Archiveren naar Teams'
+    New-ItemProperty -Path $sleutel -Name 'URL Protocol' -Value '' -Force | Out-Null
+    Set-Item -Path "$sleutel\shell\open\command" -Value ('"' + (Join-Path $doel 'TeamsArchief.exe') + '" "%1"')
+
     Stap 'Venster starten'
     Start-Process (Join-Path $doel 'TeamsArchief.exe')
 

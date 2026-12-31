@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Mail openen in Archiveren naar Teams</title>
+  <!-- Tussenpagina voor de knop in Outlook: start het sleepvenster (teamsarchief://) met deze mail -->
+  <style>
+    body { font: 15px "Segoe UI", system-ui, sans-serif; max-width: 34rem; margin: 12vh auto; padding: 0 20px; color: #242424; }
+    a.knop { display: inline-block; padding: 9px 18px; border-radius: 4px; background: #5b5fc7; color: #fff; text-decoration: none; }
+    .klein { color: #616161; font-size: 13px; margin-top: 24px; }
+  </style>
+</head>
+<body>
+  <h1 style="font-size:20px">Archiveren naar Teams</h1>
+  <div id="goed" hidden>
+    <p>De mail wordt geopend in het sleepvenster. Vraagt de browser toestemming, vink dan <b>Altijd toestaan</b> aan en klik op <b>Openen</b>.</p>
+    <p><a class="knop" id="venster">Opnieuw openen in het sleepvenster</a></p>
+    <p class="klein">Dit tabblad mag je daarna sluiten. Gebeurt er niets? Dan is het sleepvenster op deze pc nog niet bijgewerkt.
+      Je kan de mail ook <a id="browser">hier in de browser archiveren</a> (zonder "Naar Claude sturen").</p>
+  </div>
+  <p id="fout" hidden>In deze link zit geen geldige mail.</p>
+  <script>
+    const mail = new URLSearchParams(location.search).get("mail") || "";
+    if (/^[A-Za-z0-9_=,-]{20,}$/.test(mail)) {
+      const link = "teamsarchief://mail/" + encodeURIComponent(mail);
+      document.getElementById("venster").href = link;
+      document.getElementById("browser").href = "drop.html?mail=" + encodeURIComponent(mail);
+      document.getElementById("goed").hidden = false;
+      addEventListener("load", () => setTimeout(() => { location.href = link; }, 100));
+    } else document.getElementById("fout").hidden = false;
+  </script>
+</body>
+</html>

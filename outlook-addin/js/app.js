@@ -1,4 +1,4 @@
-export const VERSIE = "2.3.0";
+export const VERSIE = "2.4.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -76,6 +76,7 @@ document.head.insertAdjacentHTML("beforeend", `<style>
   .naarClaude { margin-top: 10px; padding: 8px 10px; border: 1px solid var(--rand, #d6d6d6); border-radius: 6px; background: #faf7f2; }
   .naarClaude .rij { display: flex; gap: 6px; align-items: center; margin-top: 6px; }
   .naarClaude .rij[hidden] { display: none; }
+  .naarClaude #claudeStuur { flex: none; width: auto; margin: 0; padding: 6px 18px; }
   .naarClaude .rij > select, .naarClaude .rij > input { flex: 1; min-width: 0; }
   .naarClaude b { font-size: 13px; }
   .naarClaude .reden { margin-top: 4px; }
@@ -98,6 +99,76 @@ if (document.documentElement.dataset.modus === "sleep") {
     html.compact body.sleept main { outline: none; background: none; }
     html.compact body.sleept::after { content: none; }
   </style>`);
+}
+
+// ---------- Mail ontvangen via een link (knop in Outlook of in het bedrijfsportaal) ----------
+//  - op de pc:       teamsarchief://mail/<Graph-id>  → het Windows-venster geeft hier "mail:<id>" door
+//  - in de browser:  drop.html?mail=<Graph-id>
+// Meerdere mails: ID's gescheiden door een komma. Daarna loopt alles zoals na slepen (laadMail).
+
+const LINK_SLEUTEL = "teamsArchief.linkMail";
+function leesLinkIds(tekst) {
+  const ids = String(tekst || "").split(",").map((s) => naarRestId(s.trim().replace(/ /g, "+"))).filter(Boolean);
+  return ids.length && ids.every((i) => /^[A-Za-z0-9_=-]{20,}$/.test(i)) ? ids.slice(0, MAX_MAILS) : null;
+}
+
+// Vóór het aanmelden bewaren: de aanmelding verlaat de pagina en komt zonder ?mail= terug
+if (SLEEPMODUS) {
+  const p = new URLSearchParams(location.search).get("mail");
+  if (p) {
+    try { sessionStorage.setItem(LINK_SLEUTEL, p); history.replaceState(null, "", location.pathname); } catch {}
+  }
+}
+
+function neemLinkMail() {
+  let p = null;
+  try { p = sessionStorage.getItem(LINK_SLEUTEL); sessionStorage.removeItem(LINK_SLEUTEL); } catch {}
+  return p;
+}
+
+async function openLinkMail(tekst) {
+  const ids = leesLinkIds(tekst);
+  if (!ids) { toonFout(new Error("De link bevat geen geldige mail.")); meldGrootte("groot"); return; }
+  await laadMail(ids);
+}
+
+// Het venster staat vaak dagen open: is er intussen een nieuwere versie online, dan eerst herladen.
+async function nieuwereVersieOnline() {
+  try {
+    const tekst = await (await fetch("js/app.js?v=" + Date.now(), { cache: "no-store", signal: AbortSignal.timeout(4000) })).text();
+    const v = /VERSIE = "([\d.]+)"/.exec(tekst)?.[1];
+    if (!v || v === VERSIE || sessionStorage.getItem("teamsArchief.herladenVoor") === v) return false;
+    sessionStorage.setItem("teamsArchief.herladenVoor", v); // per versie één keer, nooit in een lus
+    return true;
+  } catch { return false; }
+}
+
+function luisterNaarVenster() {
+  if (!window.chrome?.webview) return;
+  window.chrome.webview.addEventListener("message", async (e) => {
+    const t = String(e.data || "");
+    if (!t.startsWith("mail:")) return;
+    if (await nieuwereVersieOnline()) {
+      sessionStorage.setItem(LINK_SLEUTEL, t.slice(5));
+      location.reload();
+      return;
+    }
+    openLinkMail(t.slice(5)).catch(toonFout);
+  });
+  window.chrome.webview.postMessage("klaar:mail"); // vanaf nu mag het venster mails doorgeven
+  setInterval(async () => {
+    const rust = () => !huidig && !$("sleepzone").hidden && !document.body.classList.contains("sleept");
+    if (rust() && (await nieuwereVersieOnline()) && rust()) location.reload();
+  }, 60 * 60 * 1000);
+}
+
+// Knop in Outlook: opent deze mail in het sleepvenster. Een invoegtoepassing mag zelf geen programma starten;
+// open.html doet dat vanuit de browser.
+function openInSleepvenster() {
+  const ids = (huidig?.groepen || []).map((x) => x.restId).filter(Boolean);
+  if (!ids.length) { status("Selecteer een e-mail.", true); return; }
+  const url = new URL("open.html", location.href).href.split("?")[0] + "?mail=" + encodeURIComponent(ids.join(","));
+  try { Office.context.ui.openBrowserWindow(url); } catch { window.open(url, "_blank"); }
 }
 
 function toonFout(e) {
@@ -132,8 +203,10 @@ function vulSchermAan() {
   // Naar Claude sturen (enkel in het sleepvenster op de pc)
   if (SLEEPMODUS && window.chrome?.webview && !$("naarClaude") && $("opslaan")) {
     $("opslaan").closest(".acties").insertAdjacentHTML("afterend", `<section id="naarClaude" class="naarClaude">
-      <b>Naar Claude sturen</b> <span class="reden">(de aangevinkte bestanden)</span>
-      <div class="rij"><select id="claudeDoel"></select><button type="button" id="claudeWeg" class="secundair" title="Uit de lijst halen" hidden>✕</button></div>
+      <b>Naar Claude sturen</b> <span class="reden">(de mail met alle bijlagen, of de gesleepte bestanden)</span>
+      <div class="rij"><select id="claudeDoel"></select>
+        <button type="button" id="claudeStuur" class="primair">Versturen</button>
+        <button type="button" id="claudeWeg" class="secundair" title="Uit de lijst halen" hidden>✕</button></div>
       <div class="rij" id="claudeNieuwRij" hidden>
         <input type="text" id="claudeLink" placeholder="Plak de link van de chat of het project (claude.ai/chat/… of claude.ai/project/…)" />
       </div>
@@ -141,9 +214,15 @@ function vulSchermAan() {
         <input type="text" id="claudeNaam" placeholder="Naam in deze lijst, bv. Droneport of Calculatie" />
         <button type="button" id="claudeBewaar" class="secundair">Bewaar</button>
       </div>
-      <div class="rij"><input type="text" id="claudeVraag" placeholder="Vraag aan Claude (optioneel), bv. Vat dit rapport samen" />
-        <button type="button" id="claudeStuur" class="secundair">Versturen</button></div>
       <div id="claudeUitleg" class="reden"></div>
+    </section>`);
+  }
+
+  // In Outlook zelf: de mail openen in het sleepvenster, waar "Naar Claude sturen" wel kan
+  if (!SLEEPMODUS && /Windows/i.test(navigator.userAgent) && !$("naarVenster") && $("opslaan")) {
+    $("opslaan").closest(".acties").insertAdjacentHTML("afterend", `<section class="naarClaude">
+      <button type="button" id="naarVenster" class="secundair">Naar Claude sturen…</button>
+      <div class="reden">Opent deze mail met alle bijlagen in het sleepvenster op je pc. Daar kies je de chat of het project.</div>
     </section>`);
   }
 
@@ -219,6 +298,7 @@ async function start() {
   $("opslaan").addEventListener("click", () => opslaan().catch(toonFout));
   $("bestemmingKnop")?.addEventListener("click", () => openBestemmingBoom());
   if ($("naarClaude")) richtNaarClaudeIn();
+  $("naarVenster")?.addEventListener("click", openInSleepvenster);
   toonBestemming();
 
   $("lijstCategorieen").innerHTML = Object.keys(config.categorieen).map((c) => `<option value="${esc(c)}">`).join("");
@@ -227,7 +307,10 @@ async function start() {
   if (SLEEPMODUS) {
     richtSleepvensterIn();
     $("inhoud").hidden = false;
-    toonSleepzone();
+    const linkMail = neemLinkMail();
+    luisterNaarVenster();
+    if (linkMail) await openLinkMail(linkMail);
+    else toonSleepzone();
     return;
   }
 
@@ -491,9 +574,9 @@ function werkClaudeKeuzeBij() {
   $("claudeWeg").hidden = !/^\d+$/.test(v);
   $("claudeStuur").disabled = toevoegen;
   $("claudeUitleg").textContent = v === "nieuw"
-    ? "Claude opent een nieuwe chat met de bestanden al toegevoegd."
-    : toevoegen ? "Open de chat of het project in Claude, kopieer de link uit de adresbalk (of via Delen › Link kopiëren) en plak die hier."
-    : "Claude opent deze chat of dit project. De bestanden staan klaar op het klembord: klik in het invoerveld en druk Ctrl+V.";
+    ? "Claude opent een nieuwe chat met de bestanden erin."
+    : toevoegen ? "Eenmalig: open de chat of het project in Claude, kopieer de link (Delen › Link kopiëren) en plak die hier."
+    : "Claude opent deze chat of dit project en plakt de bestanden in het invoerveld.";
   try { if (!toevoegen) localStorage.setItem("teamsArchief.claudeLaatste", v); } catch {}
 }
 
@@ -528,17 +611,28 @@ function richtNaarClaudeIn() {
     clearTimeout(claudeWacht);
     $("claudeStuur").disabled = false;
     if (t.startsWith("naarClaude:ok")) {
-      const n = t.split(":")[2];
-      status($("claudeDoel").value === "nieuw"
-        ? `Claude geopend met ${n} bestand(en). Je kan hier nog altijd opslaan.`
-        : `Claude geopend. Klik in het invoerveld van Claude en druk Ctrl+V om de ${n} bestand(en) toe te voegen.`);
+      const [, , n, wijze] = t.split(":");
+      meldClaude(wijze === "plakt"
+        ? `Claude wordt geopend; de ${n} bestand(en) worden in het invoerveld geplakt…`
+        : `Claude geopend met ${n} bestand(en). Je kan hier nog altijd opslaan.`);
+    } else if (t === "naarClaude:geplakt") {
+      meldClaude("✓ Bestanden in Claude geplakt. Typ je vraag in Claude en verstuur. Je kan hier nog altijd opslaan.");
+    } else if (t === "naarClaude:niet-geplakt") {
+      meldClaude("Claude kwam niet naar voor. Klik in het invoerveld van Claude en druk Ctrl+V: de bestanden staan op het klembord.", true);
     } else {
-      status("Naar Claude sturen mislukt: " + t.slice("naarClaude:fout:".length), true);
+      meldClaude("Naar Claude sturen mislukt: " + t.slice("naarClaude:fout:".length), true);
     }
   });
 }
 
 let claudeWacht = null;
+
+// Melding naast de knop (en bovenaan)
+function meldClaude(tekst, fout = false) {
+  $("claudeUitleg").textContent = tekst;
+  $("claudeUitleg").style.color = fout ? "#c4314b" : "";
+  status(tekst, fout);
+}
 const naarBase64 = (buffer) => {
   const bytes = new Uint8Array(buffer);
   let s = "";
@@ -547,32 +641,32 @@ const naarBase64 = (buffer) => {
 };
 
 async function stuurNaarClaude() {
-  if (!huidig) { status("Sleep eerst een bestand of mail in het venster.", true); return; }
-  const gekozen = huidig.items.filter((i) => i.el.querySelector(".aan").checked);
-  if (!gekozen.length) { status("Niets aangevinkt om naar Claude te sturen.", true); return; }
+  if (!huidig?.items.length) { meldClaude("Sleep eerst een bestand of mail in het venster.", true); return; }
+  // Altijd alles: de mail(s) met alle bijlagen (handtekeningbeelden worden al weggelaten), los van de vinkjes voor opslaan
+  const gekozen = huidig.items;
   const v = $("claudeDoel").value;
   const doel = v === "nieuw" ? { soort: "nieuw", link: "" } : leesClaudeDoelen()[Number(v)];
-  if (!doel) { status("Kies een chat of project.", true); return; }
+  if (!doel) { meldClaude("Kies een chat of project.", true); return; }
   $("claudeStuur").disabled = true;
   const delen = [];
   let totaal = 0;
   for (const [n, item] of gekozen.entries()) {
     const naam = veiligeBestandsnaam(item.el.querySelector(".bestandsnaam").value);
-    status(`Klaarzetten voor Claude ${n + 1}/${gekozen.length}: ${naam}`);
+    meldClaude(`Klaarzetten voor Claude ${n + 1}/${gekozen.length}: ${naam}`);
     const buffer = item.soort === "mail"
       ? await g.haalMailMime(item.restId)
       : item.bron.buffer || await g.haalBijlage(item.restId, item.bron.id);
     totaal += buffer.byteLength;
-    if (totaal > 60 * 1024 * 1024) { $("claudeStuur").disabled = false; status("Samen groter dan 60 MB: vink enkele bestanden uit.", true); return; }
+    if (totaal > 60 * 1024 * 1024) { $("claudeStuur").disabled = false; meldClaude("Samen groter dan 60 MB: te groot om naar Claude te sturen.", true); return; }
     delen.push(naam.replace(/[\t\n]/g, " ") + "\t" + naarBase64(buffer));
   }
-  const vraag = naarBase64(new TextEncoder().encode($("claudeVraag").value.trim()));
-  status("Claude openen…");
+  const vraag = "";
+  meldClaude("Claude openen…");
   window.chrome.webview.postMessage(["naarClaude", doel.soort === "nieuw" ? "nieuw" : "link", doel.link, vraag, ...delen].join("\n"));
   // Oudere vensters kennen dit bericht niet: dan komt er geen antwoord
   claudeWacht = setTimeout(() => {
     $("claudeStuur").disabled = false;
-    status("Het venster antwoordt niet. Installeer het venster opnieuw (nieuwe versie nodig voor 'Naar Claude').", true);
+    meldClaude("Het venster antwoordt niet. Installeer het venster opnieuw (nieuwe versie nodig voor 'Naar Claude').", true);
   }, 15000);
 }
 
