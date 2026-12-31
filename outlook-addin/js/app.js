@@ -1,4 +1,4 @@
-export const VERSIE = "2.4.1";
+export const VERSIE = "2.5.0";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -7,6 +7,7 @@ const { stelMetadataVoor, stelBestemmingVoor, stelSubmapVoor, veiligeBestandsnaa
 const { haalTekst, extensieVan } = await import("./extract.js" + V);
 const { maakBoom } = await import("./boom.js" + V);
 const H = await import("./herken.js" + V);
+const S = await import("./handtekening.js" + V);
 
 const MAX_ANALYSE = 12 * 1024 * 1024; // grotere bijlagen: enkel op naam herkennen (downloaden duurt te lang)
 const $ = (id) => document.getElementById(id);
@@ -537,8 +538,8 @@ async function stelOdMapVoor() {
   const eerste = huidig?.eerste;
   if (!eerste || !odMappen) return;
   const odBest = zoekOpNaam(odMappen.map((m) => ({ id: m.waarde, displayName: m.name })), [
-    [eerste.mail.subject, ...eerste.geanalyseerd.map((b) => b.naam)],
-    [zonderGeschiedenis(eerste.mail.body?.content || "")],
+    [eerste.mail.subject, ...eerste.geanalyseerd.filter((b) => !b.handtekening).map((b) => b.naam)],
+    [S.zonderHandtekening(zonderGeschiedenis(eerste.mail.body?.content || ""))],
   ], config);
   if (odBest) {
     $("odMap").value = odBest.teamId;
@@ -574,9 +575,9 @@ function werkClaudeKeuzeBij() {
   $("claudeWeg").hidden = !/^\d+$/.test(v);
   $("claudeStuur").disabled = toevoegen;
   $("claudeUitleg").textContent = v === "nieuw"
-    ? "Claude opent een nieuwe chat met de bestanden erin."
+    ? "Claude opent een nieuwe chat en verstuurt de bestanden."
     : toevoegen ? "Eenmalig: open de chat of het project in Claude, kopieer de link (Delen › Link kopiëren) en plak die hier."
-    : "Claude opent deze chat of dit project en plakt de bestanden in het invoerveld.";
+    : "Claude opent deze chat of dit project en verstuurt de bestanden.";
   try { if (!toevoegen) localStorage.setItem("teamsArchief.claudeLaatste", v); } catch {}
 }
 
@@ -615,8 +616,14 @@ function richtNaarClaudeIn() {
       meldClaude(wijze === "plakt"
         ? `Claude wordt geopend; de ${n} bestand(en) worden in het invoerveld geplakt…`
         : `Claude geopend met ${n} bestand(en). Je kan hier nog altijd opslaan.`);
+    } else if (t === "naarClaude:verstuurt") {
+      meldClaude("Bestanden in Claude geplakt; ze worden zo dadelijk verstuurd. Even niet typen of klikken…");
+    } else if (t === "naarClaude:verstuurd") {
+      meldClaude("✓ In Claude op verzenden gedrukt. Je kan hier nog altijd opslaan.");
+    } else if (t === "naarClaude:niet-verstuurd") {
+      meldClaude("De bestanden staan in Claude, maar het automatisch versturen is gestopt omdat je intussen zelf iets deed. Klik in Claude op de verzendknop.", true);
     } else if (t === "naarClaude:geplakt") {
-      meldClaude("✓ Bestanden in Claude geplakt. Typ je vraag in Claude en verstuur. Je kan hier nog altijd opslaan.");
+      meldClaude("✓ Bestanden in Claude geplakt. Installeer het venster opnieuw om ze ook automatisch te versturen.");
     } else if (t === "naarClaude:niet-geplakt") {
       meldClaude("Claude kwam niet naar voor. Klik in het invoerveld van Claude en druk Ctrl+V: de bestanden staan op het klembord.", true);
     } else {
@@ -844,10 +851,18 @@ async function analyseerMailRest(restId) {
     const isItem = b["@odata.type"] === "#microsoft.graph.itemAttachment";
     const naam = isItem && !/\.(eml|msg)$/i.test(b.name) ? b.name + ".eml" : b.name;
     const handtekening = isHandtekening(b.isInline, b.contentType, b.size, b.name);
-    return { id: b.id, naam, extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType,
+    return { id: b.id, naam, contentId: (b.contentId || "").replace(/^<|>$/g, ""), extensie: extensieVan(naam), grootte: b.size, isInline: b.isInline, contentType: b.contentType,
       isItem, handtekening, inhoud: "", grootFormaat: false, buffer: null,
       teLezen: !isItem && !handtekening && b.size <= MAX_ANALYSE && /\.(pdf|docx?m?|dotx|xlsx|xlsm|pptx|txt|csv|eml|html?|xml)$/i.test(naam) };
   });
+  // Grote beelden: staan ze in de mail onder de groet, dan zijn het banners uit de handtekening
+  const twijfel = geanalyseerd.filter((b) => !b.handtekening && b.contentId && S.isBeeld(b));
+  if (twijfel.length) {
+    try {
+      const inHandtekening = S.beeldenInHandtekening(await g.haalMailHtml(restId), twijfel.map((b) => b.contentId));
+      for (const b of twijfel) if (inHandtekening.has(b.contentId.toLowerCase())) { b.handtekening = true; b.teLezen = false; }
+    } catch (e) { console.warn("Plaats van de beelden in de mail niet kunnen bepalen", e); }
+  }
   const a = { restId, mail, geanalyseerd, afzenderEmail: mail.from?.emailAddress?.address || "" };
   berekenVoorstel(a);
   return a;
@@ -865,8 +880,10 @@ function berekenVoorstel(a) {
 
 // Team/kanaal voorstellen: projectnummer → dossiernummer → projectnaam of plaats
 function bepaalBestemming(onderwerp, inhoud, geanalyseerd, voorstel) {
+  // Handtekening (naam, adres, logo's) telt niet mee: anders stuurt de eigen naam of vestigingsplaats het voorstel
+  geanalyseerd = geanalyseerd.filter((b) => !b.handtekening);
   const sterk = [onderwerp, ...geanalyseerd.map((b) => b.naam)];
-  const zwak = [zonderGeschiedenis(inhoud), ...geanalyseerd.map((b) => (b.inhoud || "").slice(0, 3000))];
+  const zwak = [S.zonderHandtekening(zonderGeschiedenis(inhoud)), ...geanalyseerd.map((b) => (b.inhoud || "").slice(0, 3000))];
   return stelBestemmingVoor(voorstel.mail.projectnummer, teams, [[], []], config) // enkel op projectnummer
     || H.teamMetCode(H.zoekDossiernummers([...sterk, inhoud, ...geanalyseerd.map((b) => b.inhoud || "")].join(" "), config), teams)
     || H.zoekOpUniekeNaam(teams, sterk, zwak, config)
@@ -880,6 +897,7 @@ function isHandtekening(inline, contentType, grootte, naam = "") {
   if (/\.vcf$/i.test(naam) || /vcard/i.test(contentType || "")) return true;
   const beeld = /^image\//.test(contentType || "") || /\.(png|jpe?g|gif|bmp|emz|wmz)$/i.test(naam);
   if (beeld && HANDTEKENING_NAAM.test(naam) && grootte < 300000) return true;
+  if (beeld && S.heeftHandtekeningNaam(naam)) return true;
   // Banners in handtekeningen kunnen tot ~200 kB zijn; geplakte foto's zijn bijna altijd groter
   return (beeld && grootte < 30000) || (inline && grootte < 300000);
 }
@@ -986,6 +1004,7 @@ async function laadMail(gegevenRestIds = null) {
 
   huidig = { items: [], groepen: [] };
   for (const [n, a] of analyses.entries()) toonMailGroep(a, n, analyses.length);
+  laatsteAnalyses = analyses;
   const eerste = analyses[0];
   huidig.eerste = eerste;
   await pasMeestVoorkomendeToe(analyses);
@@ -1023,6 +1042,16 @@ async function laadMail(gegevenRestIds = null) {
   const meer = teVeel ? ` · enkel de eerste ${MAX_MAILS} geselecteerde mails worden getoond` : "";
   status((analyses.length > 1 ? `${analyses.length} e-mails klaar om op te slaan.` : "Klaar om op te slaan.") +
     " Controleer de voorstellen." + oa + meer, teVeel);
+}
+
+// De lijst opnieuw tekenen met dezelfde mails (na "toch tonen"); de gekozen bestemming blijft staan
+let laatsteAnalyses = [];
+async function herteken() {
+  const eerste = huidig?.eerste;
+  $("items").innerHTML = "";
+  huidig = { items: [], groepen: [], eerste };
+  for (const [n, a] of laatsteAnalyses.entries()) toonMailGroep(a, n, laatsteAnalyses.length);
+  await laadMappen();
 }
 
 // Bestemming: het voorstel dat het vaakst voorkomt (bij één mail: dat van die mail)
@@ -1308,8 +1337,12 @@ function toonMailGroep(a, n, totaal) {
   huidig.items.push(groep.mailItem);
 
   // Handtekeningen (logo's, sociale media-iconen, contactkaarten) worden niet voorgesteld en niet getoond
-  const echte = geanalyseerd.map((b, i) => ({ b, i })).filter(({ b }) => !b.handtekening);
-  const weg = geanalyseerd.length - echte.length;
+  // Achter de vermelding staan de namen, zodat een foto die ten onrechte wegvalt opvalt; "toch tonen" haalt ze terug
+  const echte = geanalyseerd.map((b, i) => ({ b, i })).filter(({ b }) => !b.handtekening || a.toonAlles);
+  const weggelaten = geanalyseerd.filter((b) => b.handtekening && !a.toonAlles);
+  const weg = weggelaten.length;
+  const wegTekst = `<span class="reden" title="${esc(weggelaten.map((b) => b.naam).join("\n"))}">· ${weg} handtekeningbeeld(en) weggelaten</span>` +
+    ` <button type="button" class="link tochTonen">toch tonen</button>`;
 
   // Eén vinkje voor alle bijlagen van deze mail; elke bijlage blijft apart aan/uit te zetten
   let alle = null;
@@ -1317,9 +1350,16 @@ function toonMailGroep(a, n, totaal) {
     alle = document.createElement("label");
     alle.className = "alleBijlagen";
     alle.innerHTML = `<input type="checkbox" checked /> Bijlagen opslaan (${echte.length})` +
-      (weg ? `<span class="reden">· ${weg} handtekeningbeeld(en) weggelaten</span>` : "");
+      (weg ? wegTekst : "");
     doel.appendChild(alle);
+  } else if (weg) {
+    doel.insertAdjacentHTML("beforeend", `<div class="alleBijlagen geenBijlagen"><span class="reden">Geen bijlagen</span> ${wegTekst}</div>`);
   }
+  doel.querySelector(":scope > .alleBijlagen .tochTonen")?.addEventListener("click", (e) => {
+    e.preventDefault();
+    a.toonAlles = true;
+    herteken().catch(toonFout);
+  });
 
   for (const { b, i } of echte) {
     const it = maakItem({

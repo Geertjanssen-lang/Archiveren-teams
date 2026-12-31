@@ -98,7 +98,7 @@ Noteer:
 1. Selecteer een mail en klik in het lint op **Naar Teams**. Bij nieuwe Outlook staat de knop soms onder **…** of **Apps**.
 2. Controleer de bestemming (team + kanaal). Die wordt voorgesteld op basis van het projectnummer.
 3. Per item:
-   - vinkje aan/uit: opslaan of niet (afbeeldingen uit handtekeningen staan standaard uit);
+   - vinkje aan/uit: opslaan of niet (afbeeldingen uit handtekeningen worden weggelaten; "toch tonen" haalt ze terug);
    - bestandsnaam aanpassen;
    - documenttypes: klik op × om te verwijderen, typ of kies in het veld om toe te voegen (ook nieuwe types die niet in de lijst staan);
    - **Metadata van mail overnemen**: kopieert projectnummer, onderaannemer en types van de mail (zonder "briefwisseling").

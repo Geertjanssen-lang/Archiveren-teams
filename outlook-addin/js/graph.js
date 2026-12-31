@@ -107,7 +107,8 @@ export async function haalMail(restId) {
   const mail = await verzoek(`/me/messages/${id}?$select=subject,from,receivedDateTime,body,internetMessageId,conversationId`, {
     headers: { Prefer: 'outlook.body-content-type="text"' },
   });
-  const bijlagen = await alles(`/me/messages/${id}/attachments?$select=id,name,size,contentType,isInline`);
+  const bijlagen = await alles(`/me/messages/${id}/attachments?$select=id,name,size,contentType,isInline,microsoft.graph.fileAttachment/contentId`)
+    .catch(() => alles(`/me/messages/${id}/attachments?$select=id,name,size,contentType,isInline`));
   return { mail, bijlagen };
 }
 
@@ -115,6 +116,13 @@ export async function haalMail(restId) {
 export async function zoekMailId(internetMessageId) {
   const filter = encodeURIComponent(`internetMessageId eq '${internetMessageId.replace(/'/g, "''")}'`);
   return (await verzoek(`/me/messages?$filter=${filter}&$select=id&$top=1`)).value?.[0]?.id || null;
+}
+
+// Mailtekst met opmaak: nodig om te zien waar een beeld in de mail staat
+export async function haalMailHtml(restId) {
+  return (await verzoek(`/me/messages/${encodeURIComponent(restId)}?$select=body`, {
+    headers: { Prefer: 'outlook.body-content-type="html"' },
+  })).body?.content || "";
 }
 
 export const haalMailMime = (restId) =>

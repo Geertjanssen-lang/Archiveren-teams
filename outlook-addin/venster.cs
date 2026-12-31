@@ -258,15 +258,68 @@ namespace TeamsArchief
             catch { return false; }
         }
 
+        static void DrukEnter()
+        {
+            const byte ENTER = 0x0D;
+            keybd_event(ENTER, 0, 0, UIntPtr.Zero);
+            keybd_event(ENTER, 0, 0x0002, UIntPtr.Zero);
+        }
+
+        [DllImport("user32.dll")] static extern short GetAsyncKeyState(int toets);
+
+        // Is er sinds de vorige vraag een toets of muisknop ingedrukt? (de muis enkel bewegen telt niet)
+        static bool ZelfGetyptOfGeklikt()
+        {
+            bool ja = false;
+            for (int k = 1; k < 255; k++) if (GetAsyncKeyState(k) != 0) ja = true;   // alle toetsen lezen wist hun stand
+            return ja;
+        }
+
+        // Wacht en geeft false zodra Claude niet meer vooraan staat of de gebruiker zelf typt of klikt
+        static bool WachtOngestoord(int ms)
+        {
+            for (int t = 0; t < ms; t += 100)
+            {
+                Thread.Sleep(100);
+                if (!ClaudeVooraan() || ZelfGetyptOfGeklikt()) return false;
+            }
+            return true;
+        }
+
+        // Na het plakken versturen met Enter, zodra de bestanden opgeladen zijn. Claude negeert Enter tijdens het opladen
+        // en in een leeg invoerveld; daarom enkele pogingen. Bij eigen invoer van de gebruiker stopt het meteen,
+        // zodat nooit een half getypte vraag verstuurd wordt.
+        void VerstuurInClaude(long bytes)
+        {
+            Thread.Sleep(300);
+            ZelfGetyptOfGeklikt();   // eigen Ctrl+V niet meetellen
+            Melding("naarClaude:verstuurt");
+            int eerste = 3000 + (int)Math.Min(20000, bytes / 1000);   // ongeveer 1 s per MB
+            int[] pauzes = new int[] { eerste, 4000, 8000 };
+            for (int p = 0; p < pauzes.Length; p++)
+            {
+                if (!WachtOngestoord(pauzes[p]))
+                {
+                    Melding(p == 0 ? "naarClaude:niet-verstuurd" : "naarClaude:verstuurd");
+                    return;
+                }
+                DrukEnter();
+                Thread.Sleep(300);
+                ZelfGetyptOfGeklikt();
+            }
+            Melding("naarClaude:verstuurd");
+        }
+
         // Wacht (max. 15 s) tot Claude het actieve venster is, laat de chat laden en plakt dan. Nooit in een ander programma.
-        void PlakInClaude()
+        void PlakInClaude(long bytes)
         {
             for (int i = 0; i < 60 && !ClaudeVooraan(); i++) Thread.Sleep(250);
             if (!ClaudeVooraan()) { Melding("naarClaude:niet-geplakt"); return; }
             Thread.Sleep(2500);
             if (!ClaudeVooraan()) { Melding("naarClaude:niet-geplakt"); return; }
-            try { DrukCtrlV(); Melding("naarClaude:geplakt"); }
-            catch { Melding("naarClaude:niet-geplakt"); }
+            try { DrukCtrlV(); }
+            catch { Melding("naarClaude:niet-geplakt"); return; }
+            VerstuurInClaude(bytes);
         }
 
         void Melding(string tekst)
@@ -276,8 +329,8 @@ namespace TeamsArchief
 
         // Bestanden naar Claude Desktop sturen.
         // Bericht: "naarClaude" \n doel (nieuw|link) \n link \n vraag (base64) \n naam TAB inhoud (base64) \n ...
-        // Nieuwe chat: de bestanden worden meegegeven in de link (claude://cowork/new?file=...).
-        // Bestaande chat of project: Claude laat geen bestanden meegeven in de link; ze komen op het klembord (Ctrl+V).
+        // Claude laat bij een chat of project geen bestanden meegeven in de link: ze komen op het klembord en worden
+        // in het invoerveld geplakt en verstuurd. Dat gebeurt enkel na een klik op "Versturen" in dit venster.
         void NaarClaude(string bericht)
         {
             try
@@ -301,21 +354,16 @@ namespace TeamsArchief
                     klembord.Add(pad);
                     paden.Add(pad);
                 }
-                string url;
-                if (doel == "nieuw")
-                {
-                    url = "claude://cowork/new?q=" + Uri.EscapeDataString(vraag);
-                    foreach (string p in paden) url += "&file=" + Uri.EscapeDataString(p);
-                }
-                else
-                {
-                    url = link + (vraag.Length > 0 ? (link.Contains("?") ? "&" : "?") + "q=" + Uri.EscapeDataString(vraag) : "");
-                    if (klembord.Count > 0) Clipboard.SetFileDropList(klembord);
-                }
+                string url = doel == "nieuw" ? "claude://claude.ai/new" : link;
+                if (!url.StartsWith("claude://claude.ai/")) throw new Exception("Dit is geen link naar Claude.");
+                if (vraag.Length > 0) url += (url.Contains("?") ? "&" : "?") + "q=" + Uri.EscapeDataString(vraag);
+                if (klembord.Count > 0) Clipboard.SetFileDropList(klembord);
                 Process.Start(new ProcessStartInfo(url) { UseShellExecute = true });
-                // Bestaande chat of project: zodra Claude vooraan staat, de bestanden zelf plakken (Ctrl+V)
-                bool plakken = doel != "nieuw" && paden.Count > 0;
-                if (plakken) new Thread(PlakInClaude) { IsBackground = true }.Start();
+                // Zodra Claude vooraan staat, de bestanden zelf plakken (Ctrl+V) en versturen (Enter)
+                bool plakken = paden.Count > 0;
+                long bytes = 0;
+                foreach (string p in paden) bytes += new FileInfo(p).Length;
+                if (plakken) new Thread(delegate() { PlakInClaude(bytes); }) { IsBackground = true }.Start();
                 web.CoreWebView2.PostWebMessageAsString("naarClaude:ok:" + paden.Count + ":" + (plakken ? "plakt" : "nieuw"));
             }
             catch (Exception ex)
