@@ -111,6 +111,12 @@ export async function haalMail(restId) {
   return { mail, bijlagen };
 }
 
+// Graph-ID van een mail opzoeken via zijn wereldwijde ID (internetMessageId)
+export async function zoekMailId(internetMessageId) {
+  const filter = encodeURIComponent(`internetMessageId eq '${internetMessageId.replace(/'/g, "''")}'`);
+  return (await verzoek(`/me/messages?$filter=${filter}&$select=id&$top=1`)).value?.[0]?.id || null;
+}
+
 export const haalMailMime = (restId) =>
   verzoek(`/me/messages/${encodeURIComponent(restId)}/$value`, { soort: "buffer" });
 

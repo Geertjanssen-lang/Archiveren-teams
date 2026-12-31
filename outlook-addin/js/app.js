@@ -1,4 +1,4 @@
-export const VERSIE = "2.4.0";
+export const VERSIE = "2.4.1";
 
 // Onderdelen laden met hetzelfde versienummer als dit bestand (geen oude kopieën uit de cache)
 const V = new URL(import.meta.url).search;
@@ -795,28 +795,44 @@ async function openSubmapBoom(el) {
 const MAX_MAILS = 10;
 
 // Welke mails zijn geselecteerd? Meerdere (Ctrl+klik) als Outlook dat ondersteunt, anders de ene open mail.
-async function geselecteerdeMails() {
+// In de gespreksweergave geeft Outlook (web en nieuwe versie) soms een selectie zonder bruikbare ID terug.
+// Dan: de geopende mail, en anders de mail opzoeken via zijn internetMessageId. Geeft Graph-ID's terug.
+let selectieUitleg = "";
+
+async function leesSelectie() {
   const mb = Office.context.mailbox;
-  if (Office.context.requirements.isSetSupported("Mailbox", "1.13") && mb.getSelectedItemsAsync) {
-    // Vereist de toestemming "ReadWriteMailbox" in de manifest; ontbreekt die (of nog niet doorgekomen),
-    // dan gewoon verder met de ene geopende mail.
-    let lijst = null;
-    try {
-      lijst = await new Promise((ok) => mb.getSelectedItemsAsync((r) => ok(r.status === "succeeded" ? r.value : null)));
-    } catch (e) {
-      console.warn("Meervoudige selectie niet beschikbaar:", e.message);
-    }
-    if (lijst && lijst.length) {
-      return lijst
-        .filter((i) => !i.itemType || i.itemType === "message" || i.itemType === Office.MailboxEnums.ItemType.Message)
-        .map((i) => i.itemId);
-    }
+  if (!Office.context.requirements.isSetSupported("Mailbox", "1.13") || !mb.getSelectedItemsAsync) return { lijst: [], melding: "niet ondersteund" };
+  // Vereist de toestemming "ReadWriteMailbox" in de manifest; ontbreekt die, dan verder met de ene geopende mail.
+  try {
+    return await new Promise((ok) => mb.getSelectedItemsAsync((r) =>
+      ok(r.status === "succeeded" ? { lijst: r.value || [], melding: "" } : { lijst: [], melding: r.error?.message || r.status })));
+  } catch (e) {
+    return { lijst: [], melding: e.message };
   }
-  return mb.item ? [mb.item.itemId] : [];
 }
 
-async function analyseerMail(ewsId) {
-  return analyseerMailRest(Office.context.mailbox.convertToRestId(ewsId, Office.MailboxEnums.RestVersion.v2_0));
+async function geselecteerdeMailsNu() {
+  const mb = Office.context.mailbox;
+  const naarRest = (id) => mb.convertToRestId(id, Office.MailboxEnums.RestVersion.v2_0);
+  const { lijst, melding } = await leesSelectie();
+  const isMail = (i) => !i.itemType || String(i.itemType).toLowerCase() === "message";
+  const ids = lijst.filter((i) => isMail(i) && i.itemId).map((i) => naarRest(i.itemId));
+  if (ids.length) return ids;
+  if (mb.item?.itemId) return [naarRest(mb.item.itemId)];
+  const via = [...new Set([...lijst.map((i) => i.internetMessageId), mb.item?.internetMessageId].filter(Boolean))].slice(0, MAX_MAILS);
+  const gevonden = (await Promise.all(via.map((m) => g.zoekMailId(m).catch(() => null)))).filter(Boolean);
+  selectieUitleg = `selectie: ${lijst.length}${lijst.length ? " (" + [...new Set(lijst.map((i) => i.itemType || "geen type"))].join(", ") + ")" : ""}` +
+    `${melding ? ", " + melding : ""}; open mail: ${mb.item ? "zonder ID" : "geen"}`;
+  return gevonden;
+}
+
+// Net na het openen van het paneel kent Outlook de mail soms nog niet: kort opnieuw proberen
+async function geselecteerdeMails(nogGeldig = () => true) {
+  for (let poging = 0; ; poging++) {
+    const ids = await geselecteerdeMailsNu();
+    if (ids.length || poging === 3 || !nogGeldig()) return ids;
+    await new Promise((ok) => setTimeout(ok, 700));
+  }
 }
 
 // Fase 1 (snel): mail en lijst met bijlagen ophalen, voorstel op basis van onderwerp, tekst en bestandsnamen.
@@ -957,14 +973,15 @@ async function laadMail(gegevenRestIds = null) {
   huidig = null;
   bestemmingHandmatig = false;
 
-  let ids = gegevenRestIds || await geselecteerdeMails();
-  if (!ids.length) { status("Selecteer een e-mail."); return; }
+  let ids = gegevenRestIds || await geselecteerdeMails(() => mijnLading === laadTeller);
+  if (mijnLading !== laadTeller) return;
+  if (!ids.length) { status(`Selecteer een e-mail. Staat er al een mail open, klik die dan opnieuw aan. (Outlook meldt ${selectieUitleg})`); return; }
   const teVeel = ids.length > MAX_MAILS;
   ids = ids.slice(0, MAX_MAILS);
 
   // Fase 1: mails ophalen (snel), formulier meteen tonen
   status(ids.length > 1 ? `${ids.length} e-mails ophalen…` : "E-mail ophalen…");
-  const analyses = await Promise.all(ids.map((id) => (gegevenRestIds ? analyseerMailRest(id) : analyseerMail(id))));
+  const analyses = await Promise.all(ids.map(analyseerMailRest));
   if (mijnLading !== laadTeller) return; // intussen andere selectie
 
   huidig = { items: [], groepen: [] };
